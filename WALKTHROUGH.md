@@ -184,6 +184,28 @@ Commit overlay changes to write the backup file (`localhost.apkovl.tar.gz`) to t
 lbu commit -d
 ```
 
+### 8. USB DAC Connection Monitor (Auto Start/Stop)
+An Apple USB-C to 3.5mm DAC only registers its ALSA card (typically `card1`) when a physical 3.5mm audio cable is plugged into the headphone jack. To prevent the service from crashing or defaulting back to the Allo Boss DAC, a lightweight monitor daemon is deployed to `/usr/bin/monitor-usb-dac`.
+
+This monitor automatically detects physical cable plug/unplug events and starts or stops the `sendspin.usb` service dynamically.
+
+To configure and enable it:
+```bash
+# Uploaded script at /usr/bin/monitor-usb-dac
+# Uploaded OpenRC service script at /etc/init.d/monitor-usb-dac
+
+# Add service to start at boot
+rc-update add monitor-usb-dac default
+
+# Start the monitoring daemon
+rc-service monitor-usb-dac start
+
+# Persist files via LBU
+lbu add /usr/bin/monitor-usb-dac
+lbu add /etc/init.d/monitor-usb-dac
+lbu commit -d
+```
+
 ---
 
 ## 🛠️ System Maintenance & Troubleshooting
@@ -194,14 +216,17 @@ lbu commit -d
 | :--- | :--- |
 | **Check Kitchen Status** | `rc-service sendspin.boss status` |
 | **Check Deck Status** | `rc-service sendspin.usb status` |
+| **Check USB Monitor Status** | `rc-service monitor-usb-dac status` |
 | **Restart Kitchen** | `rc-service sendspin.boss restart` |
 | **Restart Deck** | `rc-service sendspin.usb restart` |
-| **List Running Processes**| `ps w \| grep sendspin` |
+| **Restart USB Monitor** | `rc-service monitor-usb-dac restart` |
+| **List Running Processes**| `ps w \| grep -E 'sendspin\|monitor-usb-dac'` |
 
 ### 2. Logs Inspection
 Instance logs are saved in `/var/log/`. Review real-time logs using:
 * **Allo Boss Logs:** `tail -f /var/log/sendspin.boss.log`
 * **USB DAC Logs:** `tail -f /var/log/sendspin.usb.log`
+* **USB Monitor Logs:** `tail -f /var/log/monitor-usb-dac.log`
 
 ### 3. Check Persistence (LBU Includes)
 To see all files currently set to be backed up on the next `lbu commit`:

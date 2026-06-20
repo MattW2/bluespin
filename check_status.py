@@ -49,10 +49,11 @@ def main():
         print("\n--- OpenRC Service Status ---")
         run_ssh_command(client, "rc-service sendspin.boss status")
         run_ssh_command(client, "rc-service sendspin.usb status")
+        run_ssh_command(client, "rc-service monitor-usb-dac status")
         
         # 2. Check running processes
         print("\n--- Process List ---")
-        run_ssh_command(client, "ps w | grep sendspin")
+        run_ssh_command(client, "ps w | grep -E 'sendspin|monitor-usb-dac'")
         
         # 3. Read logs of Allo Boss instance
         print("\n--- Allo Boss Logs (/var/log/sendspin.boss.log) ---")
@@ -61,6 +62,10 @@ def main():
         # 4. Read logs of USB DAC instance
         print("\n--- USB DAC Logs (/var/log/sendspin.usb.log) ---")
         run_ssh_command(client, "cat /var/log/sendspin.usb.log")
+
+        # 5. Read logs of USB DAC Monitor
+        print("\n--- USB DAC Monitor Logs (/var/log/monitor-usb-dac.log) ---")
+        run_ssh_command(client, "cat /var/log/monitor-usb-dac.log")
         
     finally:
         client.close()

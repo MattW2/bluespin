@@ -100,15 +100,69 @@ SENDSPIN_ARGS="--audio-device 1 --port 8928 --id sendspin-usb"
         run_ssh_command(client, "ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.boss")
         run_ssh_command(client, "ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.usb")
         
-        # 5. Add services to default runlevel so they start at boot
+        # 4a. Write USB DAC monitoring script
+        print("\nWriting USB DAC monitoring script to /usr/bin/monitor-usb-dac...")
+        monitor_script = """#!/bin/sh
+WAS_CONNECTED=0
+
+if [ ! -d "/proc/asound/card1" ]; then
+    rc-service sendspin.usb stop >/dev/null 2>&1
+fi
+
+while true; do
+    if [ -d "/proc/asound/card1" ]; then
+        IS_CONNECTED=1
+    else
+        IS_CONNECTED=0
+    fi
+
+    if [ $IS_CONNECTED -ne $WAS_CONNECTED ]; then
+        if [ $IS_CONNECTED -eq 1 ]; then
+            echo "$(date): USB DAC connected. Starting sendspin.usb..."
+            rc-service sendspin.usb start
+        else
+            echo "$(date): USB DAC disconnected. Stopping sendspin.usb..."
+            rc-service sendspin.usb stop
+        fi
+        WAS_CONNECTED=$IS_CONNECTED
+    fi
+
+    sleep 2
+done
+"""
+        run_ssh_command(client, f"cat << 'EOF' > /usr/bin/monitor-usb-dac\n{monitor_script}\nEOF")
+        run_ssh_command(client, "chmod +x /usr/bin/monitor-usb-dac")
+
+        # 4b. Write USB DAC monitor service script
+        print("\nWriting USB DAC monitor OpenRC script to /etc/init.d/monitor-usb-dac...")
+        monitor_service = """#!/sbin/openrc-run
+
+name="USB DAC Connection Monitor"
+description="Starts/stops sendspin.usb service based on physical card presence"
+supervisor="supervise-daemon"
+
+command="/usr/bin/monitor-usb-dac"
+supervise_daemon_args="--stdout /var/log/monitor-usb-dac.log --stderr /var/log/monitor-usb-dac.log"
+
+depend() {
+    need localmount
+    after bootmisc
+}
+"""
+        run_ssh_command(client, f"cat << 'EOF' > /etc/init.d/monitor-usb-dac\n{monitor_service}\nEOF")
+        run_ssh_command(client, "chmod +x /etc/init.d/monitor-usb-dac")
+        
+        # 5. Add services to start at boot (rc-update)...
         print("\nAdding services to start at boot (rc-update)...")
         run_ssh_command(client, "rc-update add sendspin.boss default")
         run_ssh_command(client, "rc-update add sendspin.usb default")
+        run_ssh_command(client, "rc-update add monitor-usb-dac default")
         
         # 6. Start the services
         print("\nStarting Sendspin services...")
         run_ssh_command(client, "rc-service sendspin.boss restart")
         run_ssh_command(client, "rc-service sendspin.usb restart")
+        run_ssh_command(client, "rc-service monitor-usb-dac restart")
         
         # 7. Add pip libraries, binary, and init scripts to Alpine LBU backup protection
         print("\nAdding Python packages, binary, and init.d scripts to LBU protect list...")
@@ -117,6 +171,8 @@ SENDSPIN_ARGS="--audio-device 1 --port 8928 --id sendspin-usb"
         run_ssh_command(client, "lbu add /etc/init.d/sendspin")
         run_ssh_command(client, "lbu add /etc/init.d/sendspin.boss")
         run_ssh_command(client, "lbu add /etc/init.d/sendspin.usb")
+        run_ssh_command(client, "lbu add /usr/bin/monitor-usb-dac")
+        run_ssh_command(client, "lbu add /etc/init.d/monitor-usb-dac")
         # Find Python site-packages directory dynamically
         _, py_version_lines = run_ssh_command(client, "python3 -c 'import sys; print(f\"{sys.version_info.major}.{sys.version_info.minor}\")'")
         if py_version_lines:
@@ -134,7 +190,9 @@ SENDSPIN_ARGS="--audio-device 1 --port 8928 --id sendspin-usb"
         print("\nVerifying running sendspin services...")
         run_ssh_command(client, "rc-service sendspin.boss status")
         run_ssh_command(client, "rc-service sendspin.usb status")
+        run_ssh_command(client, "rc-service monitor-usb-dac status")
         run_ssh_command(client, "ps w | grep sendspin")
+        run_ssh_command(client, "ps w | grep monitor-usb-dac")
         
         print("\nDeployment completed successfully!")
         
