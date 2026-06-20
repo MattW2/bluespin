@@ -1,0 +1,248 @@
+# Walkthrough: Raspberry Pi Sendspin Setup & Maintenance Guide
+
+This document provides complete instructions for setting up a new diskless Alpine Linux system from scratch to run multiplexed `sendspin` services, and maintaining/debugging an existing system.
+
+---
+
+## 🎵 Hardware Architecture
+
+The system is configured on a **Raspberry Pi 3B** running Alpine Linux in diskless mode (entirely in RAM). It runs two independent `sendspin` daemon instances pointing to two distinct audio devices:
+
+1. **Kitchen Media Pi (Allo Boss DAC)**
+   * **Connection:** I2S DAC connected to the RPi's GPIO header.
+   * **ALSA Mapping:** Card `0`, Device `hw:0,0` (`BossDAC`).
+   * **OpenRC Service:** `sendspin.boss` (Port `8927`, Client ID `sendspin-boss`).
+2. **Deck Media Pi (Apple USB-C DAC)**
+   * **Connection:** USB-C to 3.5mm DAC plugged into a USB port.
+   * **ALSA Mapping:** Card `1`, Device `hw:1,0` (`A`).
+   * **OpenRC Service:** `sendspin.usb` (Port `8928`, Client ID `sendspin-usb`).
+   * > [!IMPORTANT]
+     > **Apple DAC Jack Detection:** The Apple USB-C DAC has automatic load/impedance detection. If a 3.5mm headphone/aux cable is **not physically plugged in**, the ALSA subsystem will not register card index 1, causing the service to fail to bind.
+
+---
+
+## 🚀 Setting Up a New System (From Scratch)
+
+### 1. Alpine Diskless Installation & Hardware Configuration
+1. **Format SD Card:** Format a high-quality microSD card to FAT32.
+2. **Extract Alpine:** Download the **Alpine Linux for Raspberry Pi** tarball (`aarch64` or `armhf` depending on Pi version) and extract it directly onto the root of the SD card.
+3. **Configure Hardware (`usercfg.txt`):**
+   Alpine's `config.txt` is updated during upgrades and includes `usercfg.txt` for custom hardware configurations. Create a file named `usercfg.txt` in the root of the SD card and add the following lines:
+   ```txt
+   # Enable Allo Boss DAC overlay
+   dtoverlay=allo-boss-dac-pcm512x-audio
+   # Reduce GPU memory (headless audio receiver does not need a display)
+   gpu_mem=16
+   ```
+
+### 2. Headless Operation Setup (Optional)
+Since Alpine is built to be ultra-minimal, it does not support automatic configuration via a `/boot/ssh` file out of the box like Raspberry Pi OS. You can choose one of the following methods to boot headlessly:
+
+#### Method A: Ethernet Connection (Easiest)
+1. Plug the Pi directly into your network router using an Ethernet cable.
+2. Power on the Pi. The default Alpine image will run DHCP on the ethernet port and assign an IP address.
+3. Find the Pi's IP address from your router's DHCP lease page or using a network scanner.
+4. If you have serial console pins connected, you can run the setup locally. Otherwise, log in via a monitor/keyboard first, or see Method B to pre-configure SSH and Wi-Fi on the SD card on your computer before first boot.
+
+#### Method B: Pre-configured Bootstrap Overlay (True Headless)
+To boot the Pi headlessly on Wi-Fi with SSH enabled from the start:
+1. You must place a pre-built bootstrap overlay (`localhost.apkovl.tar.gz`) on the root of the SD card before booting.
+2. You can use community utilities like [alpine-linux-headless-bootstrap](https://github.com/macmpi/alpine-linux-headless-bootstrap) to generate this overlay file. The tool allows you to specify:
+   * **Wi-Fi Credentials (`wpa_supplicant.conf`)**
+   * **SSH Keys / Root Password**
+   * **Network Interface Configuration**
+3. Once generated, place the `localhost.apkovl.tar.gz` on the root of the SD card alongside the Alpine boot files, insert it, and boot the Pi. It will automatically connect to Wi-Fi and enable SSH.
+
+### 3. Run Setup & Initialize RAM Overlay
+Once you have gained access (either via console or bootstrap SSH), perform the initial Alpine configuration:
+1. Log in as `root` (default password is empty if not boot-strapped).
+2. Run `setup-alpine` to configure keyboard layout, system hostname, timezones, and your root password.
+3. When prompted to select where to save system configurations, choose **`none`** (ensuring the system runs entirely in diskless/RAM mode).
+4. Save the configured RAM overlay to the SD card:
+   ```bash
+   lbu commit -d
+   ```
+
+### 4. Prepare the Host Environment
+On your Windows development host, set up the project folder:
+```powershell
+# Create virtual environment
+python -m venv .venv
+.venv\Scripts\activate
+
+# Install SSH automation client
+pip install paramiko
+```
+Create `secrets.json` containing the Pi's SSH credentials:
+```json
+{
+  "PI_IP": "192.168.1.17",
+  "PI_USERNAME": "root",
+  "PI_PASSWORD": "yourpassword"
+}
+```
+
+### 5. Install System Dependencies & Sendspin
+Configure the local APK cache on the SD card boot media so package files survive reboots and do not consume system memory:
+```bash
+# Enable local cache on SD card mount
+setup-apkcache /media/mmcblk0p1/cache
+```
+
+Enable the **Alpine community repository** by uncommenting the community line in `/etc/apk/repositories`:
+```bash
+sed -i 's/^#\(.*\/community\)/\1/' /etc/apk/repositories
+apk update
+```
+
+Install system-level Python, zeroconf, websockets, mathematical audio libraries, and sound utilities:
+```bash
+apk add python3 py3-pip py3-aiohttp py3-websockets py3-zeroconf py3-numpy py3-pillow py3-cffi alsa-utils alsa-lib usbutils
+```
+
+Install `sendspin` globally via pip:
+```bash
+pip install --break-system-packages sendspin
+```
+
+---
+
+### 6. Create Multiplexed OpenRC Services
+Standard OpenRC process matching fails when running multiple instances of python daemons. To avoid PID matching conflicts, we use OpenRC's native `supervise-daemon`.
+
+#### A. Base Service Script
+Create `/etc/init.d/sendspin`:
+```bash
+#!/sbin/openrc-run
+
+name="Sendspin Daemon"
+description="Sendspin multi-room audio client instance ($RC_SVCNAME)"
+supervisor="supervise-daemon"
+
+# Load config if it exists
+[ -f "/etc/conf.d/$RC_SVCNAME" ] && . "/etc/conf.d/$RC_SVCNAME"
+
+command="/usr/bin/sendspin"
+command_args="daemon --name \"${SENDSPIN_NAME:-$RC_SVCNAME}\" ${SENDSPIN_ARGS}"
+supervise_daemon_args="--stdout /var/log/$RC_SVCNAME.log --stderr /var/log/$RC_SVCNAME.log"
+
+depend() {
+    need net
+    after alsasound
+}
+```
+Make the script executable:
+```bash
+chmod +x /etc/init.d/sendspin
+```
+
+#### B. Instance Configurations
+Create the Allo Boss config `/etc/conf.d/sendspin.boss`:
+```ini
+SENDSPIN_NAME="Kitchen Media Pi"
+SENDSPIN_ARGS="--audio-device 0 --port 8927 --id sendspin-boss"
+```
+
+Create the USB DAC config `/etc/conf.d/sendspin.usb`:
+```ini
+SENDSPIN_NAME="Deck Media Pi"
+SENDSPIN_ARGS="--audio-device 1 --port 8928 --id sendspin-usb"
+```
+
+#### C. Create Symlinks for OpenRC Multiplexing
+Link the instance names to the base script:
+```bash
+ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.boss
+ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.usb
+```
+
+#### D. Enable Services on Boot
+Add both instances to Alpine's `default` runlevel:
+```bash
+rc-update add sendspin.boss default
+rc-update add sendspin.usb default
+```
+
+---
+
+### 7. Configure Backup & Persist Overlay (LBU)
+Because the init scripts are placed in `/etc/init.d/` (which is excluded by default from automated LBU backups), they **must be explicitly added to the LBU tracking list**.
+
+```bash
+# Add bin files & libraries
+lbu add /usr/bin/sendspin
+lbu add /usr/lib/python3.14/site-packages
+
+# Add service configurations and scripts
+lbu add /etc/init.d/sendspin
+lbu add /etc/init.d/sendspin.boss
+lbu add /etc/init.d/sendspin.usb
+```
+
+Commit overlay changes to write the backup file (`localhost.apkovl.tar.gz`) to the boot partition:
+```bash
+lbu commit -d
+```
+
+---
+
+## 🛠️ System Maintenance & Troubleshooting
+
+### 1. Service Control Command Cheatsheet
+
+| Task | Command |
+| :--- | :--- |
+| **Check Kitchen Status** | `rc-service sendspin.boss status` |
+| **Check Deck Status** | `rc-service sendspin.usb status` |
+| **Restart Kitchen** | `rc-service sendspin.boss restart` |
+| **Restart Deck** | `rc-service sendspin.usb restart` |
+| **List Running Processes**| `ps w \| grep sendspin` |
+
+### 2. Logs Inspection
+Instance logs are saved in `/var/log/`. Review real-time logs using:
+* **Allo Boss Logs:** `tail -f /var/log/sendspin.boss.log`
+* **USB DAC Logs:** `tail -f /var/log/sendspin.usb.log`
+
+### 3. Check Persistence (LBU Includes)
+To see all files currently set to be backed up on the next `lbu commit`:
+```bash
+lbu list
+```
+
+To list what is *actually* saved inside the overlay `.apkovl.tar.gz` file on the boot SD card:
+```bash
+tar -tf /media/mmcblk0p1/*.apkovl.tar.gz | grep -E 'sendspin|init.d'
+```
+
+---
+
+## 🧹 Housekeeping: Keeping the SD Card Clean
+
+Since Alpine runs in RAM, avoid storing temporary files on the boot partition (`/media/mmcblk0p1`) to prevent wear and fill-up of the SD card.
+
+### 1. Swap Space Check
+Ensure no unnecessary swap is active:
+```bash
+# View active swaps
+cat /proc/swaps
+
+# Turn off swap files
+swapoff -a
+```
+Remove any swap file lines in `/etc/fstab` to prevent re-enabling at boot, then delete any swap file leftovers on the SD card:
+```bash
+rm -f /media/mmcblk0p1/swapfile
+```
+
+### 2. Temp and Cache Directories
+Clean pip and compiler caches on the SD card:
+```bash
+rm -rf /media/mmcblk0p1/tmp /media/mmcblk0p1/pip_cache
+```
+
+### 3. De-install Compiler Packages
+If numpy or headers were compiled manually, remove the heavy build dependencies:
+```bash
+apk del build-base python3-dev
+lbu commit -d
+```
