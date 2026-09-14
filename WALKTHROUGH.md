@@ -105,6 +105,9 @@ Install `sendspin` globally via pip:
 pip install --break-system-packages sendspin
 ```
 
+> [!NOTE]
+> **Music Assistant Compatibility Patch:** Upstream `sendspin 7.4.x/7.5.x` pins `aiosendspin~=6.0.1`, which is missing `seek` and `seek_relative` in `MediaCommand`. When Music Assistant connects, missing enum values cause a deserialization error in `ServerStatePayload`. To prevent this, ensure `/usr/lib/python3.*/site-packages/aiosendspin/models/types.py` has `SEEK = "seek"` and `SEEK_RELATIVE = "seek_relative"` defined in `class MediaCommand(Enum):` (handled automatically by `deploy_services.py`).
+
 ---
 
 ### 6. Create Multiplexed OpenRC Services
@@ -129,6 +132,23 @@ supervise_daemon_args="--stdout /var/log/$RC_SVCNAME.log --stderr /var/log/$RC_S
 depend() {
     need net
     after alsasound
+}
+
+start_pre() {
+    # Ensure network interface has an IP and default route before starting daemon
+    # This prevents aiosendspin from falling back to advertising 127.0.0.1 on boot
+    local timeout=300
+    while [ $timeout -gt 0 ]; do
+        if ip route | grep -q default; then
+            if python3 -c 'from aiosendspin.util import get_local_ip; import sys; sys.exit(0 if get_local_ip() else 1)' >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+        sleep 1
+        timeout=$((timeout - 1))
+    done
+    eerror "Timed out waiting for network connectivity and IP address"
+    return 1
 }
 ```
 Make the script executable:
@@ -206,6 +226,16 @@ lbu add /etc/init.d/monitor-usb-dac
 lbu commit -d
 ```
 
+### 9. Beszel System Monitoring Agent
+A lightweight, static binary monitoring agent is deployed to `/usr/bin/beszel-agent` managed by OpenRC (`/etc/init.d/beszel-agent`).
+
+To configure and start:
+1. Edit `/etc/conf.d/beszel-agent` (or set in `secrets.json` and run `deploy_beszel.py`):
+   * **Push Mode:** Set `HUB_URL="https://..."` and `TOKEN="..."`
+   * **Pull Mode:** Set `KEY="ssh-ed25519 ..."` and `PORT="45876"`
+2. Start the service: `rc-service beszel-agent start`
+3. Save changes: `lbu commit -d`
+
 ---
 
 ## 🛠️ System Maintenance & Troubleshooting
@@ -217,16 +247,19 @@ lbu commit -d
 | **Check Kitchen Status** | `rc-service sendspin.boss status` |
 | **Check Deck Status** | `rc-service sendspin.usb status` |
 | **Check USB Monitor Status** | `rc-service monitor-usb-dac status` |
+| **Check Beszel Agent Status**| `rc-service beszel-agent status` |
 | **Restart Kitchen** | `rc-service sendspin.boss restart` |
 | **Restart Deck** | `rc-service sendspin.usb restart` |
 | **Restart USB Monitor** | `rc-service monitor-usb-dac restart` |
-| **List Running Processes**| `ps w \| grep -E 'sendspin\|monitor-usb-dac'` |
+| **Restart Beszel Agent** | `rc-service beszel-agent restart` |
+| **List Running Processes**| `ps w \| grep -E 'sendspin\|monitor-usb-dac\|beszel-agent'` |
 
 ### 2. Logs Inspection
 Instance logs are saved in `/var/log/`. Review real-time logs using:
 * **Allo Boss Logs:** `tail -f /var/log/sendspin.boss.log`
 * **USB DAC Logs:** `tail -f /var/log/sendspin.usb.log`
 * **USB Monitor Logs:** `tail -f /var/log/monitor-usb-dac.log`
+* **Beszel Agent Logs:** `tail -f /var/log/beszel-agent.log`
 
 ### 3. Check Persistence (LBU Includes)
 To see all files currently set to be backed up on the next `lbu commit`:

@@ -32,6 +32,7 @@ Both zones must run concurrently, auto-start on boot, register automatically wit
   * **Base script:** `/etc/init.d/sendspin`
   * **Symlinks:** `/etc/init.d/sendspin.boss` and `/etc/init.d/sendspin.usb`
   * **Config files:** `/etc/conf.d/sendspin.boss` and `/etc/conf.d/sendspin.usb`
+* **Boot-Time Network Readiness Gate:** In `/etc/init.d/sendspin`, a `start_pre()` hook waits up to 300 seconds for an active default route and non-loopback IP before starting the daemon. This prevents a race condition on power outage recoveries where the fast-booting Pi starts before the router issues DHCP, which would otherwise cause `aiosendspin` to register mDNS under `127.0.0.1` and become undiscoverable.
 
 ### 🎧 3. Audio hardware Impedance Load Detection
 * > [!WARNING]
@@ -41,13 +42,18 @@ Both zones must run concurrently, auto-start on boot, register automatically wit
 * **Compile-Free RAM:** Compiling Python packages (like `numpy` or `pillow`) from source on a Raspberry Pi 3B requires heavy swap files and creates large build footprints. We avoid this by installing precompiled packages from Alpine's `community` repository (e.g. `py3-numpy`, `py3-pillow`) and keep compiler tools (`build-base`, `python3-dev`) off the Pi.
 * **Swap Space Removal:** All temporary virtual swap space has been disabled and cleaned up from the boot media `/media/mmcblk0p1/swapfile` to prevent SD card wear and conserve partition space.
 
+### 📊 5. Monitoring via Beszel Agent
+* The lightweight static binary `beszel-agent` is deployed to `/usr/bin/beszel-agent` and supervised by OpenRC (`/etc/init.d/beszel-agent`).
+* Configurations are managed via `/etc/conf.d/beszel-agent` (or via `deploy_beszel.py`).
+
 ---
 
 ## 📂 Project Repository Map
 
 Use this map to find script tools in this repository:
 
-* **[deploy_services.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/deploy_services.py):** Main deployment automation script. Configures community repositories, installs packages, uploads the OpenRC multiplexed configurations, registers LBU rules, and runs `lbu commit -d`.
+* **[deploy_services.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/deploy_services.py):** Main deployment automation script. Configures community repositories, installs packages, uploads OpenRC multiplexed configurations with network readiness gating, applies compatibility patches (e.g. `MediaCommand` `SEEK`/`SEEK_RELATIVE`), registers LBU rules, and runs `lbu commit -d`.
+* **[deploy_beszel.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/deploy_beszel.py):** Automated deployment script for Beszel Agent. Downloads static armv7 binary, configures OpenRC service `/etc/init.d/beszel-agent`, synchronizes credentials from `secrets.json`, registers LBU rules, and starts the service.
 * **[cleanup_pi.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/cleanup_pi.py):** Automated cleanup script that turns off virtual swaps, edits `/etc/fstab`, and deletes residual swap files/temporary caches on the boot SD card.
 * **[inspect_boot.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/inspect_boot.py) / [check_status.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/check_status.py):** Runs remote ssh-status diagnostics, checks logs, and lists running processes for validation.
 * **[inspect_lbu_config.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/inspect_lbu_config.py) / [inspect_apkovl.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/inspect_apkovl.py) / [check_archive.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/check_archive.py):** Inspects LBU configurations, tracked files, and the contents of the final backup archive.

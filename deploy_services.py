@@ -73,6 +73,23 @@ depend() {{
     need net
     after alsasound
 }}
+
+start_pre() {{
+    # Ensure network interface has an IP and default route before starting daemon
+    # This prevents aiosendspin from falling back to advertising 127.0.0.1 on boot
+    local timeout=300
+    while [ $timeout -gt 0 ]; do
+        if ip route | grep -q default; then
+            if python3 -c 'from aiosendspin.util import get_local_ip; import sys; sys.exit(0 if get_local_ip() else 1)' >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+        sleep 1
+        timeout=$((timeout - 1))
+    done
+    eerror "Timed out waiting for network connectivity and IP address"
+    return 1
+}}
 """
         # Upload service script
         print("\nWriting OpenRC service script to /etc/init.d/sendspin...")
@@ -157,6 +174,47 @@ depend() {
         run_ssh_command(client, "rc-update add sendspin.boss default")
         run_ssh_command(client, "rc-update add sendspin.usb default")
         run_ssh_command(client, "rc-update add monitor-usb-dac default")
+        
+        # 5a. Ensure hostname is resolvable in /etc/hosts
+        print("\nEnsuring hostname is resolvable in /etc/hosts...")
+        sftp = client.open_sftp()
+        try:
+            with sftp.open("/etc/hostname", "r") as f:
+                hostname = f.read().decode().strip()
+            with sftp.open("/etc/hosts", "r") as f:
+                hosts = f.read().decode()
+            if hostname and hostname not in hosts:
+                new_hosts = hosts.replace("127.0.0.1\t", f"127.0.0.1\t{hostname} ")
+                with sftp.open("/etc/hosts", "w") as f:
+                    f.write(new_hosts.encode())
+                print(f"Added {hostname} to /etc/hosts")
+            else:
+                print(f"Hostname {hostname} already present in /etc/hosts")
+        except Exception as e:
+            print(f"Error checking /etc/hosts: {e}")
+
+        # 5b. Patch MediaCommand enum in aiosendspin to include SEEK and SEEK_RELATIVE
+        print("\nPatching MediaCommand in aiosendspin/models/types.py...")
+        try:
+            types_path = "/usr/lib/python3.14/site-packages/aiosendspin/models/types.py"
+            with sftp.open(types_path, "r") as f:
+                types_content = f.read().decode()
+            if 'SEEK = "seek"' not in types_content:
+                target = '    SWITCH = "switch"\n'
+                replacement = '    SWITCH = "switch"\n    SEEK = "seek"\n    SEEK_RELATIVE = "seek_relative"\n'
+                if target in types_content:
+                    new_types_content = types_content.replace(target, replacement, 1)
+                    with sftp.open(types_path, "w") as f:
+                        f.write(new_types_content.encode())
+                    print("Successfully patched MediaCommand with SEEK and SEEK_RELATIVE.")
+                else:
+                    print("Warning: target string SWITCH = 'switch' not found in types.py")
+            else:
+                print("MediaCommand already contains SEEK and SEEK_RELATIVE.")
+        except Exception as e:
+            print(f"Error patching types.py: {e}")
+        finally:
+            sftp.close()
         
         # 6. Start the services
         print("\nStarting Sendspin services...")
