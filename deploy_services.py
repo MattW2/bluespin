@@ -64,7 +64,7 @@ supervisor="supervise-daemon"
 
 # Command configuration
 command="{sendspin_path}"
-command_args="daemon --name \\"${{SENDSPIN_NAME:-$RC_SVCNAME}}\\" ${{SENDSPIN_ARGS}}"
+command_args="daemon --name \\"${{SENDSPIN_NAME:-$RC_SVCNAME}}\\" ${{SENDSPIN_MANUFACTURER:+--manufacturer \\"${{SENDSPIN_MANUFACTURER}}\\"}} ${{SENDSPIN_ARGS}}"
 
 # Log files for supervision
 supervise_daemon_args="--stdout /var/log/$RC_SVCNAME.log --stderr /var/log/$RC_SVCNAME.log"
@@ -99,16 +99,19 @@ start_pre() {{
         
         # 3. Write configurations for both instances in /etc/conf.d/
         print("\nWriting configurations in /etc/conf.d/...")
+        run_ssh_command(client, "mkdir -p /etc/sendspin/boss /etc/sendspin/usb")
         
         # Instance 1: Allo Boss DAC (device index 0)
         boss_conf = """SENDSPIN_NAME="Kitchen Media Pi"
-SENDSPIN_ARGS="--audio-device 0 --port 8927 --id sendspin-boss"
+SENDSPIN_MANUFACTURER="Matt W"
+SENDSPIN_ARGS="--audio-device 0 --port 8927 --settings-dir /etc/sendspin/boss"
 """
         run_ssh_command(client, f"cat << 'EOF' > /etc/conf.d/sendspin.boss\n{boss_conf}\nEOF")
         
         # Instance 2: USB DAC (device index 1)
         usb_conf = """SENDSPIN_NAME="Deck Media Pi"
-SENDSPIN_ARGS="--audio-device 1 --port 8928 --id sendspin-usb"
+SENDSPIN_MANUFACTURER="Matt W"
+SENDSPIN_ARGS="--audio-device 1 --port 8928 --settings-dir /etc/sendspin/usb"
 """
         run_ssh_command(client, f"cat << 'EOF' > /etc/conf.d/sendspin.usb\n{usb_conf}\nEOF")
         
@@ -192,27 +195,6 @@ depend() {
                 print(f"Hostname {hostname} already present in /etc/hosts")
         except Exception as e:
             print(f"Error checking /etc/hosts: {e}")
-
-        # 5b. Patch MediaCommand enum in aiosendspin to include SEEK and SEEK_RELATIVE
-        print("\nPatching MediaCommand in aiosendspin/models/types.py...")
-        try:
-            types_path = "/usr/lib/python3.14/site-packages/aiosendspin/models/types.py"
-            with sftp.open(types_path, "r") as f:
-                types_content = f.read().decode()
-            if 'SEEK = "seek"' not in types_content:
-                target = '    SWITCH = "switch"\n'
-                replacement = '    SWITCH = "switch"\n    SEEK = "seek"\n    SEEK_RELATIVE = "seek_relative"\n'
-                if target in types_content:
-                    new_types_content = types_content.replace(target, replacement, 1)
-                    with sftp.open(types_path, "w") as f:
-                        f.write(new_types_content.encode())
-                    print("Successfully patched MediaCommand with SEEK and SEEK_RELATIVE.")
-                else:
-                    print("Warning: target string SWITCH = 'switch' not found in types.py")
-            else:
-                print("MediaCommand already contains SEEK and SEEK_RELATIVE.")
-        except Exception as e:
-            print(f"Error patching types.py: {e}")
         finally:
             sftp.close()
         
@@ -231,6 +213,7 @@ depend() {
         run_ssh_command(client, "lbu add /etc/init.d/sendspin.usb")
         run_ssh_command(client, "lbu add /usr/bin/monitor-usb-dac")
         run_ssh_command(client, "lbu add /etc/init.d/monitor-usb-dac")
+        run_ssh_command(client, "lbu add /etc/sendspin")
         # Find Python site-packages directory dynamically
         _, py_version_lines = run_ssh_command(client, "python3 -c 'import sys; print(f\"{sys.version_info.major}.{sys.version_info.minor}\")'")
         if py_version_lines:

@@ -65,7 +65,7 @@ def main():
         
         # Step 2: Install system packages
         print("\n--- Installing System Packages ---")
-        run_ssh_command(client, "apk add python3 py3-pip py3-aiohttp py3-websockets py3-zeroconf py3-numpy py3-pillow py3-cffi alsa-utils alsa-lib usbutils")
+        run_ssh_command(client, "apk add python3 py3-pip py3-aiohttp py3-websockets py3-zeroconf py3-numpy py3-pillow py3-cffi py3-cryptography alsa-utils alsa-lib usbutils")
         
         # Step 3: Install sendspin
         print("\n--- Installing Sendspin ---")
