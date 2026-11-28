@@ -151,6 +151,7 @@ EXTRA_FILESYSTEMS="/media/mmcblk0p1"
         print("\n5. Adding to LBU tracking list...")
         run_ssh_command(client, "lbu add /usr/bin/beszel-agent")
         run_ssh_command(client, "lbu add /etc/init.d/beszel-agent")
+        run_ssh_command(client, "lbu add /var/lib/beszel-agent")
 
         # 6. Start / restart service
         print("\n6. Starting/Restarting beszel-agent service...")
