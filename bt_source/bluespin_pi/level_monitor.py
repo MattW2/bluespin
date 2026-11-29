@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import os
 import shutil
 
 import numpy as np
@@ -13,16 +15,26 @@ from .roc_transport import ROC_SINK_NAME
 
 logger = logging.getLogger(__name__)
 
+# A Bluetooth A2DP feed is often quiet in the digital domain (the DAC/amp gain
+# comes later), so a linear percentage sits at "0%" for real music. Map RMS onto
+# a dBFS window instead: -90 dBFS is silence, -10 dBFS is a hot mix.
+FLOOR_DBFS = -90.0
+CEIL_DBFS = -10.0
+
 
 def compute_rms_percent(pcm_s16le: bytes) -> float:
-    """Return normalized RMS audio level (0.0 .. 100.0) from interleaved s16le PCM."""
+    """Return a 0..100 level (dBFS mapped) from interleaved s16le PCM."""
     if not pcm_s16le:
         return 0.0
     samples = np.frombuffer(pcm_s16le, dtype=np.int16)
     if samples.size == 0:
         return 0.0
     rms = float(np.sqrt(np.mean(samples.astype(np.float32) ** 2)))
-    return min(100.0, (rms / 32768.0) * 100.0 * 2.5)
+    if rms <= 1.0:
+        return 0.0
+    dbfs = 20.0 * math.log10(rms / 32768.0)
+    level = (dbfs - FLOOR_DBFS) / (CEIL_DBFS - FLOOR_DBFS) * 100.0
+    return round(max(0.0, min(100.0, level)), 1)
 
 
 class LevelMonitorService:
@@ -81,12 +93,16 @@ class LevelMonitorService:
                 ROC_SINK_NAME,
                 "-",
             ]
+            # Capturing a *sink* only yields audio when the stream asks for its
+            # monitor; without this property pw-record runs but returns silence.
+            env = {**os.environ, "PIPEWIRE_PROPS": "{ stream.capture.sink = true }"}
             chunks_read = 0
             try:
                 self._proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
+                    env=env,
                 )
                 assert self._proc.stdout is not None
                 while self._running and self._status.bt_streaming and self._proc.returncode is None:

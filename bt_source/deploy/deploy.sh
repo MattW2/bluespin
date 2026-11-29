@@ -1,41 +1,23 @@
 #!/usr/bin/env bash
+# Thin wrapper only. The supported deploy path is deploy_bt_source.py: it uses
+# the shared pi_common SSH layer (host-key pinning, exit-code checks, timeouts,
+# LF-normalized SFTP), installs the env file with mode 0600 and reports health.
+#
+# The old scp-based implementation diverged from the Python driver (bare sudo,
+# no __pycache__ exclusion, no CRLF normalization, silent empty env file), so it
+# was removed rather than kept in sync by hand.
 set -euo pipefail
 
 DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "${DEPLOY_DIR}/.." && pwd)"
-SECRETS_FILE="${DEPLOY_DIR}/secrets.env"
+ROOT_DIR="$(cd "${DEPLOY_DIR}/../.." && pwd)"
 
-if [ ! -f "${SECRETS_FILE}" ]; then
-  echo "Missing ${SECRETS_FILE}. Copy secrets.env.example to secrets.env first." >&2
+if [ -x "${ROOT_DIR}/.venv/bin/python" ]; then
+  PYTHON="${ROOT_DIR}/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PYTHON="$(command -v python3)"
+else
+  echo "No Python interpreter found. Create .venv and install requirements.txt." >&2
   exit 1
 fi
 
-set -a
-# shellcheck source=/dev/null
-source "${SECRETS_FILE}"
-set +a
-
-PI_PORT="${PI_PORT:-22}"
-PI_USER="${PI_USER:-admin}"
-SSH_OPTS=(-p "${PI_PORT}" -o StrictHostKeyChecking=accept-new)
-SCP_OPTS=(-P "${PI_PORT}" -o StrictHostKeyChecking=accept-new)
-if [ -n "${PI_SSH_KEY:-}" ]; then
-  SSH_OPTS+=(-i "${PI_SSH_KEY}")
-  SCP_OPTS+=(-i "${PI_SSH_KEY}")
-fi
-
-TMP_ENV="$(mktemp)"
-trap 'rm -f "${TMP_ENV}"' EXIT
-grep -E '^BLUESPIN_' "${SECRETS_FILE}" >"${TMP_ENV}" || true
-
-TARGET="${PI_USER}@${PI_HOST}"
-ssh "${SSH_OPTS[@]}" "${TARGET}" "rm -rf ~/bluespin-pi && mkdir -p ~/bluespin-pi"
-scp "${SCP_OPTS[@]}" -r \
-  "${ROOT_DIR}/bluespin_pi" \
-  "${ROOT_DIR}/scripts" \
-  "${ROOT_DIR}/systemd" \
-  "${ROOT_DIR}/pyproject.toml" \
-  "${TARGET}:~/bluespin-pi/"
-scp "${SCP_OPTS[@]}" "${TMP_ENV}" "${TARGET}:~/bluespin-pi/bluespin.env"
-ssh "${SSH_OPTS[@]}" "${TARGET}" \
-  "chmod +x ~/bluespin-pi/scripts/install.sh && sudo mkdir -p /etc/bluespin && sudo mv ~/bluespin-pi/bluespin.env /etc/bluespin/bluespin.env && sudo chmod 0600 /etc/bluespin/bluespin.env && sudo bash ~/bluespin-pi/scripts/install.sh"
+exec "${PYTHON}" "${ROOT_DIR}/deploy_bt_source.py" "$@"

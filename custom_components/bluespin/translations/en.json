@@ -1,0 +1,133 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "BlueSpin ROC source",
+        "description": "Enter the host name or IP address of the Raspberry Pi running the BlueSpin source.",
+        "data": {
+          "host": "Host",
+          "port": "Port"
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "Add {name}?",
+        "description": "BlueSpin source found at {host}. Add it to Home Assistant?"
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the BlueSpin API. Check the host, port and that bluespin.service is running.",
+      "invalid_response": "The Pi answered, but not with a BlueSpin status payload."
+    },
+    "abort": {
+      "missing_device_id": "The discovered service did not advertise a device id.",
+      "cannot_connect": "Could not reach the BlueSpin API.",
+      "already_configured": "This BlueSpin source is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "BlueSpin ROC options",
+        "data": {
+          "scan_interval": "Poll interval (seconds)"
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": { "name": "Status" },
+      "connected_device": { "name": "Connected device" },
+      "paired_devices": { "name": "Paired devices" },
+      "audio_level": { "name": "Audio level" },
+      "latency": { "name": "ROC latency" },
+      "codec": { "name": "Codec" },
+      "target_zone": { "name": "Target zone" },
+      "ip_address": { "name": "IP address" },
+      "version": { "name": "Version" }
+    },
+    "binary_sensor": {
+      "pairing_active": { "name": "Pairing window" },
+      "connected": { "name": "Bluetooth connected" },
+      "streaming": { "name": "Audio streaming" },
+      "fault": { "name": "ROC fault" }
+    },
+    "select": {
+      "output_zone": { "name": "Output zone" },
+      "latency_preset": { "name": "Latency preset" },
+      "fec_mode": { "name": "FEC mode" }
+    },
+    "switch": {
+      "allow_connect": { "name": "Allow new connections" }
+    },
+    "button": {
+      "start_pairing": { "name": "Start pairing" },
+      "stop_pairing": { "name": "Stop pairing" },
+      "reconnect": { "name": "Reconnect last device" },
+      "disconnect": { "name": "Disconnect device" },
+      "forget_all": { "name": "Forget all devices" }
+    }
+  },
+  "services": {
+    "start_pairing": {
+      "name": "Start pairing",
+      "description": "Open the Bluetooth pairing window on a source Pi.",
+      "fields": {
+        "device_id": { "name": "Device", "description": "The BlueSpin source Pi." },
+        "duration_s": { "name": "Duration", "description": "Window length in seconds (default: the Pi's setting)." }
+      }
+    },
+    "stop_pairing": {
+      "name": "Stop pairing",
+      "description": "Close the pairing window.",
+      "fields": { "device_id": { "name": "Device", "description": "The BlueSpin source Pi." } }
+    },
+    "reconnect": {
+      "name": "Reconnect last device",
+      "description": "Ask the Pi to reconnect the last paired Bluetooth device.",
+      "fields": { "device_id": { "name": "Device", "description": "The BlueSpin source Pi." } }
+    },
+    "disconnect": {
+      "name": "Disconnect device",
+      "description": "Disconnect the current Bluetooth device.",
+      "fields": { "device_id": { "name": "Device", "description": "The BlueSpin source Pi." } }
+    },
+    "forget_all": {
+      "name": "Forget all devices",
+      "description": "Remove every pairing from the Pi.",
+      "fields": { "device_id": { "name": "Device", "description": "The BlueSpin source Pi." } }
+    },
+    "set_zone": {
+      "name": "Set output zone",
+      "description": "Switch the ROC stream to another receiver zone.",
+      "fields": {
+        "device_id": { "name": "Device", "description": "The BlueSpin source Pi." },
+        "zone": { "name": "Zone", "description": "Zone id advertised by the Pi (kitchen, deck, ...)." }
+      }
+    },
+    "set_latency": {
+      "name": "Set latency preset",
+      "description": "Change the ROC latency preset.",
+      "fields": {
+        "device_id": { "name": "Device", "description": "The BlueSpin source Pi." },
+        "preset": { "name": "Preset", "description": "auto, low, balanced or wifi." }
+      }
+    },
+    "set_fec": {
+      "name": "Set FEC mode",
+      "description": "Change the forward error correction mode.",
+      "fields": {
+        "device_id": { "name": "Device", "description": "The BlueSpin source Pi." },
+        "mode": { "name": "Mode", "description": "auto, disable or rs8m." }
+      }
+    },
+    "allow_connect": {
+      "name": "Allow new connections",
+      "description": "Enable or block new Bluetooth connections.",
+      "fields": {
+        "device_id": { "name": "Device", "description": "The BlueSpin source Pi." },
+        "enabled": { "name": "Enabled", "description": "true to allow new connections." }
+      }
+    }
+  }
+}

@@ -1,18 +1,32 @@
+# DEPRECATED: card for the single-device YAML package. Use
+# `type: custom:bluespin-card` from the HACS integration instead (ha/README.md).
 # Lovelace Dashboard Card for BlueSpin ROC Bluetooth Receiver
 type: entities
 title: BlueSpin Bluetooth Receiver
 show_header_toggle: false
 entities:
+  - entity: binary_sensor.bluespin_roc_fault
+    name: Problem
   - entity: sensor.bluespin_roc_status
     name: Status
   - entity: sensor.bluespin_roc_connected_device
     name: Connected Device
+  - entity: sensor.bluespin_roc_audio_level
+    name: Audio Level
   - entity: binary_sensor.bluespin_roc_pairing_active
     name: Pairing Window Open
   - entity: binary_sensor.bluespin_roc_streaming
     name: Audio Streaming
+  - entity: sensor.bluespin_roc_latency
+    name: ROC Latency
   - entity: select.bluespin_roc_output_zone
     name: Target Audio Zone
+  - entity: select.bluespin_roc_latency_preset
+    name: Latency Preset
+  - entity: select.bluespin_roc_fec_mode
+    name: FEC Mode
+  - entity: switch.bluespin_roc_allow_new_connections
+    name: Allow New Connections
   - entity: button.bluespin_roc_start_pairing
     name: Start Pairing (120s)
   - entity: button.bluespin_roc_stop_pairing
@@ -21,3 +35,7 @@ entities:
     name: Reconnect Last Device
   - entity: button.bluespin_roc_disconnect
     name: Disconnect Device
+  - entity: button.bluespin_roc_forget_all
+    name: Forget All Devices
+  - entity: sensor.bluespin_roc_paired_devices
+    name: Paired Devices

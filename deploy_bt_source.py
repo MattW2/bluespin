@@ -1,146 +1,129 @@
-"""Deploy BlueSpin ROC Source to rasp-03.local using bt_source/deploy/secrets.env."""
+#!/usr/bin/env python3
+"""Deploy the BlueSpin ROC Source package to the Bluetooth source Pi.
+
+Reads connection settings from bt_source/deploy/secrets.env (see
+bt_source/deploy/secrets.env.example). Uploads bt_source/ to the Pi, installs
+the system configuration with scripts/install.sh, and reports service health.
+
+    python deploy_bt_source.py                # full deploy
+    python deploy_bt_source.py --dry-run      # show the remote mutations only
+    python deploy_bt_source.py --check-only   # skip upload/install, just report
+"""
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
+import argparse
+import shlex
 import sys
+from pathlib import Path
 
-try:
-    import paramiko
-except ImportError:
-    print("Error: paramiko not installed. Please run inside the virtual environment.")
-    sys.exit(1)
+import pi_common as pc
 
 ROOT_DIR = Path(__file__).resolve().parent
 BT_SOURCE_DIR = ROOT_DIR / "bt_source"
-SECRETS_PATH = BT_SOURCE_DIR / "deploy" / "secrets.env"
+UPLOAD_SUBDIRS = ("bluespin_pi", "scripts", "systemd")
+UPLOAD_FILES = ("pyproject.toml", "README.md")
 
 
-def load_env_file(path: Path) -> dict[str, str]:
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Missing {path}. Copy bt_source/deploy/secrets.env.example to secrets.env first."
-        )
-    data: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        data[k.strip()] = v.strip()
-    return data
+def deploy(client, cfg: dict) -> None:
+    user = cfg["user"]
+    remote_base = f"/home/{user}/bluespin-pi"
+    env_text = "\n".join(f"{k}={v}" for k, v in cfg["bluespin_env"].items()) + "\n"
+
+    pc.run(
+        client,
+        f"rm -rf {shlex.quote(remote_base)} && mkdir -p {shlex.quote(remote_base)}",
+        label=f"reset {remote_base}",
+    )
+    for sub in UPLOAD_SUBDIRS:
+        pc.upload_tree(client, BT_SOURCE_DIR / sub, f"{remote_base}/{sub}")
+    for fname in UPLOAD_FILES:
+        local = BT_SOURCE_DIR / fname
+        if local.exists():
+            pc.upload_file(client, local, f"{remote_base}/{fname}")
+
+    # Secrets land in a root-only file instead of a shell command line.
+    pc.upload_text(client, env_text, f"{remote_base}/bluespin.env", mode=0o600)
+
+    inner = " && ".join(
+        [
+            f"chmod +x {shlex.quote(remote_base + '/scripts/install.sh')}",
+            "mkdir -p /etc/bluespin",
+            f"install -m 0600 {shlex.quote(remote_base + '/bluespin.env')} /etc/bluespin/bluespin.env",
+            f"bash {shlex.quote(remote_base + '/scripts/install.sh')}",
+        ]
+    )
+    pc.run(
+        client,
+        pc.sudo(f"bash -c {shlex.quote(inner)}"),
+        label="run scripts/install.sh",
+        sudo_password=cfg.get("password"),
+        timeout=1800,
+    )
 
 
-def run_ssh_command(client: paramiko.SSHClient, command: str) -> tuple[int, list[str]]:
-    print(f"\n--- Running: {command} ---")
-    _, stdout, stderr = client.exec_command(command)
-    lines: list[str] = []
-    while True:
-        line = stdout.readline()
-        if not line:
-            break
-        stripped = line.rstrip("\r\n")
-        print(stripped)
-        lines.append(stripped)
-    err = stderr.read().decode("utf-8", errors="replace").strip()
-    if err:
-        print(f"STDERR: {err}")
-    rc = stdout.channel.recv_exit_status()
-    return rc, lines
+def report(client, cfg: dict) -> None:
+    pwd = cfg.get("password")
+    pc.run(client, "systemctl is-enabled bluespin bluetooth 2>&1",
+           label="unit enablement", check=False, mutating=False)
+    pc.run(client, pc.sudo("systemctl status bluespin --no-pager | head -n 20"),
+           label="bluespin.service", sudo_password=pwd, check=False, mutating=False)
+    pc.run(client, pc.sudo("journalctl -u bluespin -n 25 --no-pager -p warning"),
+           label="recent warnings", sudo_password=pwd, check=False, mutating=False)
+    # The service needs a few seconds to bind :8080 after a restart, so poll
+    # instead of reporting a false "connection refused" on the happy path.
+    pc.run(
+        client,
+        "for i in $(seq 1 20); do "
+        "body=$(curl -fsS -m 2 http://127.0.0.1:8080/api/status 2>/dev/null) && "
+        "{ printf '%s' \"$body\" | head -c 800; exit 0; }; sleep 1; "
+        "done; echo 'API did not answer on :8080 within 20 s'; exit 1",
+        label="local /api/status (retries 20 s)",
+        check=False,
+        mutating=False,
+    )
 
 
-def upload_tree_lf(sftp: paramiko.SFTPClient, local_root: Path, remote_root: str) -> None:
-    """Upload a directory recursively, normalizing text files to LF."""
-    text_exts = {".py", ".sh", ".service", ".conf", ".toml", ".md", ".env", ".txt"}
-    for root, dirs, files in os.walk(local_root):
-        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".pytest_cache")]
-        rel = Path(root).relative_to(local_root)
-        remote_dir = f"{remote_root}/{rel.as_posix()}" if rel != Path(".") else remote_root
-        try:
-            sftp.mkdir(remote_dir)
-        except OSError:
-            pass
-        for fname in files:
-            lpath = Path(root) / fname
-            rpath = f"{remote_dir}/{fname}"
-            raw = lpath.read_bytes()
-            if lpath.suffix in text_exts:
-                raw = raw.replace(b"\r\n", b"\n")
-            with sftp.open(rpath, "wb") as dst:
-                dst.write(raw)
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    pc.add_fleet_args(parser)
+    parser.add_argument("--check-only", action="store_true",
+                        help="report service health without uploading or installing")
+    args = parser.parse_args()
 
-
-def main() -> None:
-    env_map = load_env_file(SECRETS_PATH)
-    pi_host = env_map["PI_HOST"]
-    pi_port = int(env_map.get("PI_PORT") or "22")
-    pi_user = env_map.get("PI_USER") or "admin"
-    pi_password = env_map.get("PI_PASSWORD") or None
-    pi_key = env_map.get("PI_SSH_KEY") or None
-
-    bluespin_env = "\n".join(
-        f"{k}={v}" for k, v in env_map.items() if k.startswith("BLUESPIN_")
-    ) + "\n"
-
-    client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    connect_kwargs: dict[str, object] = {
-        "hostname": pi_host,
-        "port": pi_port,
-        "username": pi_user,
-        "timeout": 10,
-    }
-    if pi_key:
-        connect_kwargs["key_filename"] = pi_key
-    elif pi_password:
-        connect_kwargs["password"] = pi_password
-
-    print(f"Connecting to Source Pi {pi_user}@{pi_host}:{pi_port} ...")
-    client.connect(**connect_kwargs)  # type: ignore[arg-type]
     try:
-        remote_base = f"/home/{pi_user}/bluespin-pi"
-        run_ssh_command(client, f"rm -rf {remote_base} && mkdir -p {remote_base}")
+        cfg = pc.apply_fleet_args(pc.source_config(), args)
+    except pc.PiError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
-        sftp = client.open_sftp()
-        try:
-            for sub in ("bluespin_pi", "scripts", "systemd"):
-                sub_remote = f"{remote_base}/{sub}"
-                try:
-                    sftp.mkdir(sub_remote)
-                except OSError:
-                    pass
-                upload_tree_lf(sftp, BT_SOURCE_DIR / sub, sub_remote)
+    prompt = (
+        f"Deploy bt_source to {cfg['user']}@{cfg['host']} "
+        "(restarts bluetooth + bluespin, audio drops)?"
+    )
+    if not (args.yes or args.dry_run or args.check_only) and not pc.confirm(prompt):
+        print("Aborted.")
+        return 1
 
-            for fname in ("pyproject.toml",):
-                raw = (BT_SOURCE_DIR / fname).read_bytes().replace(b"\r\n", b"\n")
-                with sftp.open(f"{remote_base}/{fname}", "wb") as dst:
-                    dst.write(raw)
+    try:
+        client = pc.connect(cfg)
+    except pc.PiError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
-            with sftp.open(f"{remote_base}/bluespin.env", "wb") as dst:
-                dst.write(bluespin_env.encode("utf-8"))
-        finally:
-            sftp.close()
-
-        sudo_cmd = (
-            f"echo '{pi_password}' | sudo -S" if pi_password else "sudo"
-        )
-        rc, _ = run_ssh_command(
-            client,
-            f"chmod +x {remote_base}/scripts/install.sh && "
-            f"{sudo_cmd} mkdir -p /etc/bluespin && "
-            f"{sudo_cmd} mv {remote_base}/bluespin.env /etc/bluespin/bluespin.env && "
-            f"{sudo_cmd} chmod 0600 /etc/bluespin/bluespin.env && "
-            f"{sudo_cmd} bash {remote_base}/scripts/install.sh",
-        )
-        if rc != 0:
-            raise RuntimeError(f"install.sh exited with code {rc}")
-
-        run_ssh_command(client, "systemctl status bluespin --no-pager | head -n 20")
-        print("\nBlueSpin ROC Source deployed successfully!")
+    try:
+        if not args.check_only:
+            deploy(client, cfg)
+        if not args.dry_run:
+            report(client, cfg)
+        print("\nBlueSpin ROC Source deploy finished.")
+    except pc.PiError as exc:
+        print(f"\nERROR: {exc}", file=sys.stderr)
+        return 1
     finally:
         client.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

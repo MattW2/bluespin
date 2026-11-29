@@ -52,14 +52,14 @@ Both zones must run concurrently, auto-start on boot, register automatically wit
 
 Use this map to find script tools in this repository:
 
-* **[deploy_services.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/deploy_services.py):** Main Receiver Pi deployment script (`192.168.1.17`). Configures community repositories, installs PipeWire + WirePlumber + `roc-toolkit-libs`, sets up `zone_kitchen` / `zone_deck` ALSA PCMs and `roc-receivers` (`10001` Kitchen / `10011` Deck), deploys OpenRC multiplexed Sendspin services, registers LBU rules, and runs `lbu commit -d`.
-* **[deploy_bt_source.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/deploy_bt_source.py):** Source Pi deployment script (`rasp-03.local`). Uploads `bt_source/` (excluding `secrets.env`), writes `/etc/bluespin/bluespin.env` (`0600`), and runs `bt_source/scripts/install.sh` to configure BlueZ (`Class = 0x200414`), WirePlumber `a2dp_sink`, PipeWire `module-roc-sink`, and `bluespin.service`.
-* **[ha/bluespin_roc_package.yaml](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/ha/bluespin_roc_package.yaml) & [ha/dashboard_card.yaml](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/ha/dashboard_card.yaml):** Home Assistant REST sensors, `rest_command`, `template` buttons/select, and Lovelace card to trigger Bluetooth pairing, switch Kitchen/Deck zones, and view live Source Pi status.
-* **[deploy_beszel.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/deploy_beszel.py):** Automated deployment script for Beszel Agent. Downloads static armv7 binary, configures OpenRC service `/etc/init.d/beszel-agent`, synchronizes credentials from `secrets.json`, registers LBU rules, and starts the service.
-* **[cleanup_pi.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/cleanup_pi.py):** Automated cleanup script that turns off virtual swaps, edits `/etc/fstab`, and deletes residual swap files/temporary caches on the boot SD card.
-* **[inspect_boot.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/inspect_boot.py) / [check_status.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/check_status.py):** Runs remote ssh-status diagnostics, checks logs, and lists running processes for validation.
-* **[inspect_lbu_config.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/inspect_lbu_config.py) / [inspect_apkovl.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/inspect_apkovl.py) / [check_archive.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/check_archive.py):** Inspects LBU configurations, tracked files, and the contents of the final backup archive.
-* **[list_devices.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/list_devices.py) / [test_boss.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/test_boss.py) / [check_boss_details.py](file:///c:/Users/mwass/Documents/Projects/RaspberryPi%20Sendspin/check_boss_details.py):** ALSA diagnostic utility scripts.
+* **[deploy_services.py](deploy_services.py):** Full Receiver Pi rebuild from scratch (`192.168.1.17`). Configures community repositories, installs PipeWire + WirePlumber + `roc-toolkit-libs`, sets up `zone_kitchen` / `zone_deck` ALSA PCMs and `roc-receivers` (`10001` Kitchen / `10011` Deck), deploys OpenRC multiplexed Sendspin services, registers LBU rules, and runs `lbu commit -d`. Day-to-day dashboard and diagnostics changes go through the two smaller drivers below instead.
+* **[deploy_bt_source.py](deploy_bt_source.py):** Source Pi deployment script (`rasp-03.local`). Uploads `bt_source/` over SFTP (LF-normalized, `__pycache__` excluded), writes `/etc/bluespin/bluespin.env` (`0600`), and runs `bt_source/scripts/install.sh` to configure BlueZ (`Class = 0x200414`), WirePlumber `a2dp_sink`, PipeWire `module-roc-sink`, and `bluespin.service`.
+* **[deploy_dashboard.py](deploy_dashboard.py):** Deploys `dashboard_server.py` as the `pi-dashboard` OpenRC service, with a syntax gate, a health check, and automatic rollback to `/usr/bin/pi-dashboard.prev`.
+* **[pi_common.py](pi_common.py):** Shared SSH/SFTP layer for every driver: TOFU host-key pinning into `known_hosts`, exit-code checks, timeouts, LF normalization, `--dry-run` / `--yes`.
+* **[doctor.py](doctor.py):** One diagnostic CLI replacing the old `inspect_*` / `check_*` / `cleanup_*` scripts (`status`, `logs`, `ports`, `lbu`, `apkovl`, `audio`, `roc`, `init`, `swap`, `clean`, `restart`, `commit`, `source-status`, `source-logs`).
+* **[dashboard_server.py](dashboard_server.py):** Receiver-side dashboard on port 80: zone/pairing/ROC status, per-zone volume + mute, per-zone ROC latency/FEC editing, bounded log tails, LBU commit.
+* **[bt_source/](bt_source):** BlueSpin ROC source package (BlueZ A2DP sink → PipeWire → ROC sender) with its own tests and `pyproject.toml`.
+* **[ha/bluespin_roc_package.yaml](ha/bluespin_roc_package.yaml) & [ha/dashboard_card.yaml](ha/dashboard_card.yaml):** Home Assistant REST sensors, `rest_command`, `template` buttons/select, and Lovelace card to trigger Bluetooth pairing, switch Kitchen/Deck zones, and view live Source Pi status.
 
 ---
 
@@ -68,7 +68,7 @@ Use this map to find script tools in this repository:
 When modifying the codebase or automating deployment tasks:
 1. **Always Use Unbuffered Output:** Run scripts using the host's virtual environment with `-u`:
    ```powershell
-   .venv\Scripts\python.exe -u deploy_services.py
+   .venv\Scripts\python.exe -u deploy_bt_source.py --yes
    ```
 2. **Never Miss LBU Commits:** Any script or configuration modified on the Pi MUST be followed by an explicit `lbu add` (if it is a new script/config) and `lbu commit -d`.
 3. **Verify Audio Ports & ZeroConf IDs:**

@@ -14,14 +14,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-oled = [
-    "Pillow>=11.0.0",
-    "luma.oled>=3.13.0; platform_system == 'Linux'",
-    "smbus2>=0.5.0; platform_system == 'Linux'",
-]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
+    "ruff>=0.6.0",
 ]
 
 [project.scripts]
@@ -30,3 +26,26 @@ bluespin-pi = "bluespin_pi.__main__:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["bluespin_pi*"]
+
+[tool.setuptools.package-data]
+bluespin_pi = ["templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]
+filterwarnings = ["error::DeprecationWarning:bluespin_pi.*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "RET"]
+ignore = ["RET504", "SIM105", "SIM117"]
+
+[tool.ruff.lint.per-file-ignores]
+# BlueZ D-Bus agent methods use dbus type strings ("o", "u", "s") as annotations
+# and keep BlueZ's PascalCase method names.
+"bluespin_pi/bluetooth_manager.py" = ["N802", "F821"]
+"tests/*" = ["E501"]

@@ -1,10 +1,21 @@
-# Home Assistant Package for BlueSpin ROC Source Pi (rasp-03.local / 192.168.1.187)
-# Place in /config/packages/bluespin_roc.yaml and ensure configuration.yaml includes:
+# DEPRECATED: single-device YAML package. Use the HACS integration in
+# custom_components/bluespin/ instead (see ha/README.md); it supports one device
+# per source Pi, mDNS discovery and a per-device card.
+#
+# Home Assistant Package for the BlueSpin ROC source Pi.
+# Place in /config/packages/bluespin_roc.yaml and ensure configuration.yaml has:
 #   homeassistant:
 #     packages: !include_dir_named packages
+#
+# One value must exist in /config/secrets.yaml (the initial poll needs a static URL):
+#   bluespin_source_url: "http://rasp-03.local:8080/api/status"
+#
+# Once the first poll succeeds, every command reuses the address the source Pi
+# reports in its own /api/status payload (attribute `ip_address`), so the device
+# can move between DHCP leases without editing YAML.
 
 rest:
-  - resource: "http://192.168.1.187:8080/api/status"
+  - resource: !secret bluespin_source_url
     scan_interval: 5
     timeout: 4
     sensor:
@@ -29,16 +40,21 @@ rest:
           - bt_streaming
           - bt_pairing_open
           - bt_pairing_remaining_s
+          - bt_allow_connect
           - bt_device_name
           - bt_device_mac
           - bt_codec
           - bt_volume_pct
           - bt_paired_count
+          - bt_paired_devices
+          - audio_level_pct
           - roc_target_zone
           - roc_target_zone_label
           - roc_receiver_host
           - roc_source_port
           - roc_effective_latency_ms
+          - roc_latency_preset
+          - roc_fec_mode
           - roc_fec_code
           - roc_sink_ready
           - roc_linked
@@ -47,35 +63,50 @@ rest:
 
 rest_command:
   bluespin_roc_start_pairing:
-    url: "http://192.168.1.187:8080/api/bt/pair/start"
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/bt/pair/start"
     method: POST
     content_type: "application/json"
     payload: '{"duration_s": 120}'
   bluespin_roc_stop_pairing:
-    url: "http://192.168.1.187:8080/api/bt/pair/stop"
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/bt/pair/stop"
     method: POST
     content_type: "application/json"
     payload: "{}"
   bluespin_roc_disconnect:
-    url: "http://192.168.1.187:8080/api/bt/disconnect"
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/bt/disconnect"
     method: POST
     content_type: "application/json"
     payload: "{}"
   bluespin_roc_reconnect:
-    url: "http://192.168.1.187:8080/api/bt/reconnect"
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/bt/reconnect"
     method: POST
     content_type: "application/json"
     payload: "{}"
   bluespin_roc_forget_all:
-    url: "http://192.168.1.187:8080/api/bt/forget"
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/bt/forget"
     method: POST
     content_type: "application/json"
     payload: "{}"
   bluespin_roc_set_zone:
-    url: "http://192.168.1.187:8080/api/roc/settings"
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/roc/settings"
     method: POST
     content_type: "application/json"
     payload: '{"target_zone": "{{ zone }}"}'
+  bluespin_roc_set_latency:
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/roc/settings"
+    method: POST
+    content_type: "application/json"
+    payload: '{"latency_preset": "{{ preset }}"}'
+  bluespin_roc_set_fec:
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/roc/settings"
+    method: POST
+    content_type: "application/json"
+    payload: '{"fec_mode": "{{ mode }}"}'
+  bluespin_roc_allow_connect:
+    url: "http://{{ state_attr('sensor.bluespin_roc_status', 'ip_address') or 'rasp-03.local' }}:8080/api/bt/allow_connect"
+    method: POST
+    content_type: "application/json"
+    payload: '{"enabled": {{ enabled | lower }}}'
 
 template:
   - binary_sensor:
@@ -101,16 +132,56 @@ template:
         icon: mdi:cast-audio
         state: "{{ state_attr('sensor.bluespin_roc_status', 'bt_streaming') | bool(false) }}"
 
+      # Turns on when the source reports a ROC problem, loses the PipeWire link
+      # while streaming, or cannot confirm the receiver sync. This is the entity
+      # to alert on: the status sensor alone looks "fine" while audio is silent.
+      - name: "BlueSpin ROC Fault"
+        unique_id: bluespin_roc_fault
+        device_class: problem
+        icon: mdi:alert-circle
+        state: >-
+          {% set s = 'sensor.bluespin_roc_status' %}
+          {% set err = state_attr(s, 'roc_last_error') or '' %}
+          {% set streaming = state_attr(s, 'bt_streaming') | bool(false) %}
+          {% set linked = state_attr(s, 'roc_linked') | bool(false) %}
+          {% set synced = state_attr(s, 'roc_receiver_synced') | bool(false) %}
+          {{ (err | length > 0) or (streaming and not linked) or (streaming and not synced) }}
+        attributes:
+          error: "{{ state_attr('sensor.bluespin_roc_status', 'roc_last_error') }}"
+
   - sensor:
       - name: "BlueSpin ROC Connected Device"
         unique_id: bluespin_roc_connected_device
         icon: mdi:cellphone-sound
         state: "{{ state_attr('sensor.bluespin_roc_status', 'bt_device_name') or 'None' }}"
 
+      - name: "BlueSpin ROC Paired Devices"
+        unique_id: bluespin_roc_paired_devices
+        icon: mdi:bluetooth-settings
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'bt_paired_count') | int(0) }}"
+        attributes:
+          devices: "{{ state_attr('sensor.bluespin_roc_status', 'bt_paired_devices') or [] }}"
+
       - name: "BlueSpin ROC Target Zone"
         unique_id: bluespin_roc_target_zone
         icon: mdi:speaker-multiple
         state: "{{ state_attr('sensor.bluespin_roc_status', 'roc_target_zone_label') or 'Kitchen Media' }}"
+
+      - name: "BlueSpin ROC Latency"
+        unique_id: bluespin_roc_latency
+        native_unit_of_measurement: ms
+        icon: mdi:timer-outline
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'roc_effective_latency_ms') | int(0) }}"
+        attributes:
+          preset: "{{ state_attr('sensor.bluespin_roc_status', 'roc_latency_preset') }}"
+          fec_code: "{{ state_attr('sensor.bluespin_roc_status', 'roc_fec_code') }}"
+          wire: "{{ state_attr('sensor.bluespin_roc_status', 'roc_source_port') }}"
+
+      - name: "BlueSpin ROC Audio Level"
+        unique_id: bluespin_roc_audio_level
+        native_unit_of_measurement: "%"
+        icon: mdi:waveform
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'audio_level_pct') | float(0) | round(1) }}"
 
   - button:
       - name: "BlueSpin ROC Start Pairing"
@@ -182,6 +253,69 @@ template:
               zone: "{{ 'kitchen' if option == 'Kitchen Media' else 'deck' }}"
           - delay:
               milliseconds: 400
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+
+      # Mirrors the source's LATENCY_PRESETS. Applying a new preset restarts the
+      # ROC sink on both devices, so audio drops for about a second.
+      - name: "BlueSpin ROC Latency Preset"
+        unique_id: bluespin_roc_latency_preset
+        icon: mdi:timer-cog-outline
+        options:
+          - "auto"
+          - "low"
+          - "balanced"
+          - "wifi"
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'roc_latency_preset') or 'auto' }}"
+        select_option:
+          - action: rest_command.bluespin_roc_set_latency
+            data:
+              preset: "{{ option }}"
+          - delay:
+              milliseconds: 500
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+
+      - name: "BlueSpin ROC FEC Mode"
+        unique_id: bluespin_roc_fec_mode
+        icon: mdi:shield-check-outline
+        options:
+          - "auto"
+          - "disable"
+          - "rs8m"
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'roc_fec_mode') or 'auto' }}"
+        select_option:
+          - action: rest_command.bluespin_roc_set_fec
+            data:
+              mode: "{{ option }}"
+          - delay:
+              milliseconds: 500
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+
+  - switch:
+      - name: "BlueSpin ROC Allow New Connections"
+        unique_id: bluespin_roc_allow_connect
+        icon: mdi:bluetooth-connect
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'bt_allow_connect') | bool(true) }}"
+        turn_on:
+          - action: rest_command.bluespin_roc_allow_connect
+            data:
+              enabled: true
+          - delay:
+              milliseconds: 250
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+        turn_off:
+          - action: rest_command.bluespin_roc_allow_connect
+            data:
+              enabled: false
+          - delay:
+              milliseconds: 250
           - action: homeassistant.update_entity
             target:
               entity_id: sensor.bluespin_roc_status

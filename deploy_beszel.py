@@ -10,7 +10,7 @@ except ImportError:
 
 # Load secrets
 secrets_path = os.path.join(os.path.dirname(__file__), "secrets.json")
-with open(secrets_path, "r") as f:
+with open(secrets_path) as f:
     secrets = json.load(f)
 
 PI_IP = secrets["PI_IP"]
@@ -43,7 +43,7 @@ def run_ssh_command(client, command):
 def main():
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    
+
     try:
         client.connect(PI_IP, username=PI_USERNAME, password=PI_PASSWORD, timeout=10)
         print("Connected successfully to Raspberry Pi!")
@@ -127,7 +127,7 @@ EXTRA_FILESYSTEMS="/media/mmcblk0p1"
         try:
             with sftp.open("/etc/conf.d/beszel-agent", "r") as f:
                 existing_conf = f.read().decode()
-        except IOError:
+        except OSError:
             pass
 
         # If local secrets.json has values, write them. If not, preserve existing if present.

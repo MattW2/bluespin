@@ -10,7 +10,7 @@ except ImportError:
 
 # Load secrets
 secrets_path = os.path.join(os.path.dirname(__file__), "secrets.json")
-with open(secrets_path, "r") as f:
+with open(secrets_path) as f:
     secrets = json.load(f)
 
 PI_IP = secrets["PI_IP"]
@@ -20,7 +20,7 @@ PI_PASSWORD = secrets["PI_PASSWORD"]
 def run_ssh_command(client, command):
     print(f"\n--- Running: {command} ---")
     stdin, stdout, stderr = client.exec_command(command)
-    
+
     # Read output
     output_lines = []
     while True:
@@ -30,22 +30,22 @@ def run_ssh_command(client, command):
         stripped = line.strip()
         print(stripped)
         output_lines.append(stripped)
-        
+
     err = stderr.read().decode('utf-8')
     if err:
         print(f"STDERR/Error: {err.strip()}")
-        
+
     exit_status = stdout.channel.recv_exit_status()
     return exit_status, output_lines
 
 def main():
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    
+
     try:
         client.connect(PI_IP, username=PI_USERNAME, password=PI_PASSWORD, timeout=10)
         print("Connected successfully!")
-        
+
         # 0. Ensure PipeWire + ROC + Avahi packages are installed (cached on SD card)
         print("\nEnsuring PipeWire, WirePlumber, ROC Toolkit, and Avahi are installed...")
         run_ssh_command(client, "rm -rf /root/.cache/pip && mount -o remount,size=650M / || true")
@@ -319,7 +319,7 @@ start_pre() {
 """
         run_ssh_command(client, f"cat << 'EOF' > /etc/init.d/roc-receivers\n{roc_service}EOF")
         run_ssh_command(client, "chmod +x /etc/init.d/roc-receivers")
-        
+
         service_script = f"""#!/sbin/openrc-run
 
 name="Sendspin Daemon"
@@ -366,30 +366,30 @@ start_pre() {{
         # Escape single quotes and write
         run_ssh_command(client, f"cat << 'EOF' > /etc/init.d/sendspin\n{service_script}\nEOF")
         run_ssh_command(client, "chmod +x /etc/init.d/sendspin")
-        
+
         # 3. Write configurations for both instances in /etc/conf.d/
         print("\nWriting configurations in /etc/conf.d/...")
         run_ssh_command(client, "mkdir -p /etc/sendspin/boss /etc/sendspin/usb")
-        
+
         # Instance 1: Allo Boss DAC via PipeWire zone_kitchen
         boss_conf = """SENDSPIN_NAME="Kitchen Media Pi"
 SENDSPIN_MANUFACTURER="Matt W"
 SENDSPIN_ARGS="--audio-device zone_kitchen --port 8927 --settings-dir /etc/sendspin/boss"
 """
         run_ssh_command(client, f"cat << 'EOF' > /etc/conf.d/sendspin.boss\n{boss_conf}\nEOF")
-        
+
         # Instance 2: USB DAC via PipeWire zone_deck
         usb_conf = """SENDSPIN_NAME="Deck Media Pi"
 SENDSPIN_MANUFACTURER="Matt W"
 SENDSPIN_ARGS="--audio-device zone_deck --port 8928 --settings-dir /etc/sendspin/usb"
 """
         run_ssh_command(client, f"cat << 'EOF' > /etc/conf.d/sendspin.usb\n{usb_conf}\nEOF")
-        
+
         # 4. Create symlinks for OpenRC multiplexing
         print("\nCreating OpenRC service symlinks...")
         run_ssh_command(client, "ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.boss")
         run_ssh_command(client, "ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.usb")
-        
+
         # 4a. Write USB DAC monitoring script (creates/destroys alsa_output.usb PipeWire sink + starts/stops sendspin.usb)
         print("\nWriting USB DAC monitoring script to /usr/bin/monitor-usb-dac...")
         monitor_script = """#!/bin/sh
@@ -490,7 +490,7 @@ depend() {
 """
         run_ssh_command(client, f"cat << 'EOF' > /etc/init.d/monitor-usb-dac\n{monitor_service}\nEOF")
         run_ssh_command(client, "chmod +x /etc/init.d/monitor-usb-dac")
-        
+
         # 5. Add services to start at boot (rc-update)...
         print("\nAdding services to start at boot (rc-update)...")
         run_ssh_command(client, "rc-update add avahi-daemon default")
@@ -500,7 +500,7 @@ depend() {
         run_ssh_command(client, "rc-update add sendspin.boss default")
         run_ssh_command(client, "rc-update add sendspin.usb default")
         run_ssh_command(client, "rc-update add monitor-usb-dac default")
-        
+
         # 5a. Ensure hostname is resolvable in /etc/hosts
         print("\nEnsuring hostname is resolvable in /etc/hosts...")
         sftp = client.open_sftp()
@@ -520,7 +520,7 @@ depend() {
             print(f"Error checking /etc/hosts: {e}")
         finally:
             sftp.close()
-        
+
         # 6. Start the services in dependency order
         print("\nStarting Avahi, PipeWire, ROC, and Sendspin services...")
         run_ssh_command(client, "rc-service avahi-daemon restart")
@@ -531,7 +531,7 @@ depend() {
         run_ssh_command(client, "rc-service roc-receivers restart")
         run_ssh_command(client, "rc-service sendspin.boss restart")
         run_ssh_command(client, "rc-service sendspin.usb restart")
-        
+
         # 7. Add pip libraries, binary, PipeWire/ROC configs, and init scripts to Alpine LBU backup protection
         print("\nAdding Python packages, binaries, PipeWire/ROC configs, and init.d scripts to LBU protect list...")
         run_ssh_command(client, f"lbu add {sendspin_path}")
@@ -558,11 +558,11 @@ depend() {
             run_ssh_command(client, f"lbu add {site_pkgs_path}")
         else:
             run_ssh_command(client, "lbu add /usr/lib/python3.14/site-packages")
-            
+
         # 8. Commit overlay changes to the boot media
         print("\nCommitting changes to RAM overlay (lbu commit)...")
         run_ssh_command(client, "TMPDIR=/dev/shm lbu commit -d")
-        
+
         # 9. Verify running processes
         print("\nVerifying running PipeWire, ROC, and Sendspin services...")
         run_ssh_command(client, "rc-service pipewire-system status")
@@ -572,9 +572,9 @@ depend() {
         run_ssh_command(client, "rc-service sendspin.usb status")
         run_ssh_command(client, "rc-service monitor-usb-dac status")
         run_ssh_command(client, "ps w | grep -E 'pipewire|wireplumber|sendspin|monitor-usb-dac'")
-        
+
         print("\nDeployment completed successfully!")
-        
+
     finally:
         client.close()
         print("SSH connection closed.")

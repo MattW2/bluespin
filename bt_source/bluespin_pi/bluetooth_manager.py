@@ -1,10 +1,10 @@
 """BlueZ D-Bus A2DP Sink manager with pinless SSP Just Works pairing."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import contextlib
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .config import AppStatus, BlueSpinConfig
@@ -55,19 +55,19 @@ class _PinlessAgent(ServiceInterface):
         logger.debug("BlueZ agent released")
 
     @method()
-    def RequestConfirmation(self, device: "o", passkey: "u") -> None:  # type: ignore[valid-type]  # noqa: N802
+    def RequestConfirmation(self, device: "o", passkey: "u") -> None:  # type: ignore[valid-type]
         if not self._mgr.status.bt_pairing_open:
             logger.warning("Rejected SSP confirmation from %s (pairing window closed)", device)
             raise DBusError("org.bluez.Error.Rejected", "Pairing window is closed")
         logger.info("Accepted pinless SSP pairing for %s (passkey=%06d)", device, passkey)
 
     @method()
-    def RequestAuthorization(self, device: "o") -> None:  # type: ignore[valid-type]  # noqa: N802
+    def RequestAuthorization(self, device: "o") -> None:  # type: ignore[valid-type]
         if not self._mgr.status.bt_pairing_open and not self._mgr.is_device_paired(device):
             raise DBusError("org.bluez.Error.Rejected", "Pairing window is closed")
 
     @method()
-    def AuthorizeService(self, device: "o", uuid: "s") -> None:  # type: ignore[valid-type]  # noqa: N802
+    def AuthorizeService(self, device: "o", uuid: "s") -> None:  # type: ignore[valid-type]
         if not self._mgr.status.bt_allow_connect and not self._mgr.status.bt_pairing_open:
             raise DBusError("org.bluez.Error.Rejected", "Device connections disabled")
         logger.debug("Authorized service %s for %s", uuid, device)
@@ -115,7 +115,9 @@ class BluetoothManager:
             self._bus.export(AGENT_PATH, self._agent)
 
             agent_mgr_intro = await self._bus.introspect(BLUEZ_SERVICE, "/org/bluez")
-            agent_mgr_proxy = self._bus.get_proxy_object(BLUEZ_SERVICE, "/org/bluez", agent_mgr_intro)
+            agent_mgr_proxy = self._bus.get_proxy_object(
+                BLUEZ_SERVICE, "/org/bluez", agent_mgr_intro
+            )
             agent_mgr = agent_mgr_proxy.get_interface("org.bluez.AgentManager1")
             with contextlib.suppress(DBusError):
                 await agent_mgr.call_unregister_agent(AGENT_PATH)
@@ -151,7 +153,9 @@ class BluetoothManager:
         proxy = self._bus.get_proxy_object(BLUEZ_SERVICE, ADAPTER_PATH, intro)
         props = proxy.get_interface("org.freedesktop.DBus.Properties")
         await props.call_set("org.bluez.Adapter1", "Powered", Variant("b", True))
-        await props.call_set("org.bluez.Adapter1", "Alias", Variant("s", self._config.friendly_name))
+        await props.call_set(
+            "org.bluez.Adapter1", "Alias", Variant("s", self._config.friendly_name)
+        )
         await props.call_set("org.bluez.Adapter1", "Pairable", Variant("b", False))
         await props.call_set("org.bluez.Adapter1", "Discoverable", Variant("b", False))
         await props.call_set("org.bluez.Adapter1", "PairableTimeout", Variant("u", 0))
@@ -204,6 +208,12 @@ class BluetoothManager:
 
     async def set_allow_connect(self, allow: bool) -> None:
         self.status.bt_allow_connect = allow
+        self._config.allow_device_connect = allow
+        try:
+            self._config.save_persisted_settings()
+        except OSError:
+            logger.exception("Could not persist allow_device_connect=%s", allow)
+        logger.info("Device connections %s", "allowed" if allow else "blocked")
 
     async def _set_device_trusted(self, device_path: str) -> None:
         if self._bus is None:
@@ -276,6 +286,7 @@ class BluetoothManager:
         objects: dict[str, dict[str, dict[str, Variant]]] = await obj_mgr.call_get_managed_objects()
 
         paired: set[str] = set()
+        paired_names: list[str] = []
         connected_path: str | None = None
         connected_name = "None"
         connected_mac = ""
@@ -290,6 +301,9 @@ class BluetoothManager:
                 is_conn = bool(dev.get("Connected", Variant("b", False)).value)
                 if is_paired:
                     paired.add(path)
+                    alias = str(dev.get("Alias", Variant("s", "")).value)
+                    address = str(dev.get("Address", Variant("s", "")).value)
+                    paired_names.append(f"{alias or 'unnamed'} ({address})")
                     if not is_trusted:
                         await self._set_device_trusted(path)
                 if is_conn:
@@ -308,6 +322,9 @@ class BluetoothManager:
 
         self._paired_paths = paired
         self.status.bt_paired_count = len(paired)
+        self.status.bt_paired_devices = sorted(paired_names)
+
+        device_changed = connected_path != self._current_device_path
         self._current_device_path = connected_path
         if connected_path is not None:
             self._last_device_path = connected_path
@@ -315,9 +332,12 @@ class BluetoothManager:
         self.status.bt_connected = connected_path is not None
         self.status.bt_device_name = connected_name if connected_path else "None"
         self.status.bt_device_mac = connected_mac if connected_path else ""
+        # PipeWire's pw-dump is the authority on the negotiated codec (SBC, AAC,
+        # ...). Here we only reset or placeholder it on connect/disconnect so the
+        # two writers cannot flap the label every few seconds.
         if not connected_path:
             self.status.bt_codec = "Idle"
-        elif self.status.bt_codec == "Idle":
+        elif device_changed:
             self.status.bt_codec = "A2DP"
         self.status.bt_volume_pct = vol_pct
 

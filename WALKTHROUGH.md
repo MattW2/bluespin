@@ -106,7 +106,13 @@ pip install --break-system-packages sendspin
 ```
 
 > [!NOTE]
-> **Music Assistant Compatibility Patch:** Upstream `sendspin 7.4.x/7.5.x` pins `aiosendspin~=6.0.1`, which is missing `seek` and `seek_relative` in `MediaCommand`. When Music Assistant connects, missing enum values cause a deserialization error in `ServerStatePayload`. To prevent this, ensure `/usr/lib/python3.*/site-packages/aiosendspin/models/types.py` has `SEEK = "seek"` and `SEEK_RELATIVE = "seek_relative"` defined in `class MediaCommand(Enum):` (handled automatically by `deploy_services.py`).
+> **Music Assistant compatibility (verify, do not patch blindly):** `sendspin` pins an `aiosendspin` that must understand `MediaCommand.SEEK` / `SEEK_RELATIVE`, otherwise Music Assistant's `ServerStatePayload` fails to deserialize. The currently installed aiosendspin already contains both values, and **nothing in this repo patches site-packages**. Check before deploying a new `sendspin`:
+>
+> ```sh
+> python3 -c "import aiosendspin.models.types as t; print([m.name for m in t.MediaCommand])"
+> ```
+>
+> If `SEEK`/`SEEK_RELATIVE` are missing, upgrade `aiosendspin` (or add the two enum members to `/usr/lib/python3.*/site-packages/aiosendspin/models/types.py` by hand and commit the overlay).
 
 ---
 
@@ -320,7 +326,7 @@ To support remote Bluetooth Classic A2DP sources (phones, tablets, Google Nest H
 * **ROC Network Receivers (`roc-receivers`):**
   * **Kitchen Media:** UDP `10001` (source), `10002` (repair), `10003` (control) → `alsa_output.boss`.
   * **Deck Media:** UDP `10011` (source), `10012` (repair), `10013` (control) → `alsa_output.usb`.
-* **Dashboard API:** `GET /api/roc/status` and `POST /api/roc/config` on `http://192.168.1.17` allow the Source Pi to synchronize `sess.latency.msec` and `fec.code` (`disable` on wired Ethernet, `rs8m` on Wi-Fi) without restarting PipeWire or Sendspin.
+* **Dashboard API:** `GET /api/roc/status` and `POST /api/roc/config` on `http://192.168.1.17` let the Source Pi synchronize `latency_ms` and `fec_code` (`disable` on wired Ethernet, `rs8m` on Wi-Fi). A change rewrites `/etc/roc-receivers.json`, regenerates `/etc/pipewire/roc-receivers.conf` and restarts `roc-receivers` (both zones drop audio for ~1 s); PipeWire and the Sendspin daemons are left alone. An identical request is a no-op and restarts nothing.
 
 ### 2. Source Pi (`rasp-03.local` / `192.168.1.187`, Debian 13 Trixie 64-bit)
 * **Codebase:** `bt_source/` (deployed via `.venv\Scripts\python.exe -u deploy_bt_source.py`).

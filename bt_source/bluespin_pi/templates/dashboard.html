@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>__TITLE__</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    .card { background: #1e293b; border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; border: 1px solid #334155; }
+    h1 { margin: 0 0 6px; font-size: 1.45rem; }
+    h2 { margin: 0 0 12px; font-size: 0.95rem; color: #94a3b8; text-transform: uppercase; letter-spacing: .05em; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+    .kv { background: #0f172a; padding: 10px 12px; border-radius: 8px; }
+    .k { font-size: 0.76rem; color: #94a3b8; }
+    .v { font-size: 0.98rem; font-weight: 600; margin-top: 2px; word-break: break-word; }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button { background: #3b82f6; color: white; border: 0; padding: 9px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    button.sec { background: #475569; }
+    button.warn { background: #dc2626; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .meter-wrap { height: 10px; background: #0f172a; border-radius: 999px; overflow: hidden; margin-top: 10px; border: 1px solid #334155; }
+    .meter-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #22c55e, #38bdf8); transition: width 0.2s ease; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 8px; }
+    label { display: block; font-size: 0.78rem; color: #94a3b8; margin-bottom: 4px; }
+    input, select { width: 100%; box-sizing: border-box; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; font-size: 0.92rem; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; }
+    .ok { background: rgba(34,197,94,.18); color: #86efac; }
+    .idle { background: rgba(148,163,184,.18); color: #cbd5e1; }
+    .bad { background: rgba(220,38,38,.22); color: #fca5a5; }
+    .banner { display: none; margin: 10px 0 0; padding: 10px 12px; border-radius: 8px; font-size: .88rem; }
+    .banner.error { display: block; background: rgba(220,38,38,.15); border: 1px solid #7f1d1d; color: #fecaca; }
+    .banner.warn { display: block; background: rgba(234,179,8,.15); border: 1px solid #854d0e; color: #fde68a; }
+    #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }
+    .toast { padding: 10px 14px; border-radius: 8px; font-size: .88rem; max-width: 320px; box-shadow: 0 6px 20px rgba(0,0,0,.45); }
+    .toast.info { background: #1d4ed8; color: #eff6ff; }
+    .toast.err { background: #b91c1c; color: #fef2f2; }
+    .toast.ok { background: #15803d; color: #f0fdf4; }
+    pre.log { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px; font-size: .76rem; max-height: 320px; overflow: auto; white-space: pre-wrap; }
+    footer { color: #64748b; font-size: .75rem; text-align: center; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1 id="title">__TITLE__</h1>
+    <div class="k" id="ip">Loading...</div>
+    <div id="banner" class="banner"></div>
+  </div>
+
+  <div class="card">
+    <h2>Bluetooth &amp; Pairing</h2>
+    <div class="grid">
+      <div class="kv"><div class="k">Connected Device</div><div class="v" id="bt_dev">-</div></div>
+      <div class="kv"><div class="k">Streaming</div><div class="v" id="bt_stream">-</div></div>
+      <div class="kv"><div class="k">Codec</div><div class="v" id="bt_codec">-</div></div>
+      <div class="kv"><div class="k">Pairing Window</div><div class="v" id="bt_pair">-</div></div>
+      <div class="kv"><div class="k">AVRCP Volume</div><div class="v" id="bt_vol">-</div></div>
+      <div class="kv"><div class="k">Paired Devices</div><div class="v" id="bt_cnt">-</div></div>
+    </div>
+    <div class="kv" style="margin-top:10px"><div class="k">Paired list</div><div class="v" id="bt_list" style="font-weight:500">-</div></div>
+    <div class="meter-wrap"><div class="meter-bar" id="lvl_bar"></div></div>
+    <div class="btns">
+      <button onclick="apiPost('/api/bt/pair/start', {}, null, 'Pairing window opened')">Start Pairing</button>
+      <button class="sec" onclick="apiPost('/api/bt/pair/stop', {}, null, 'Pairing window closed')">Stop Pairing</button>
+      <button class="sec" onclick="apiPost('/api/bt/reconnect', {}, null, 'Reconnecting last device')">Reconnect Last</button>
+      <button class="sec" onclick="apiPost('/api/bt/disconnect', {}, 'Disconnect the current Bluetooth device?', 'Disconnected')">Disconnect</button>
+      <button class="sec" id="btn_allow" onclick="toggleAllow()">Allow Connect: -</button>
+      <button class="warn" onclick="apiPost('/api/bt/forget', {}, 'Forget ALL paired devices? They must be re-paired.', 'Paired devices removed')">Forget All</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>ROC Network Audio Target</h2>
+    <div class="grid">
+      <div class="kv"><div class="k">Active Zone</div><div class="v" id="roc_zone">-</div></div>
+      <div class="kv"><div class="k">Receiver Target</div><div class="v" id="roc_target">-</div></div>
+      <div class="kv"><div class="k">Effective Latency / FEC</div><div class="v" id="roc_lat">-</div></div>
+      <div class="kv"><div class="k">PipeWire Link</div><div class="v" id="roc_link">-</div></div>
+    </div>
+
+    <div class="form-grid" style="margin-top:14px">
+      <div>
+        <label for="f_zone">Target Zone</label>
+        <select id="f_zone" onchange="toggleCustomPorts()">
+          <option value="kitchen">Kitchen Media (10001)</option>
+          <option value="deck">Deck Media (10011)</option>
+          <option value="custom">Custom Ports</option>
+        </select>
+      </div>
+      <div>
+        <label for="f_host">Receiver IP / Host</label>
+        <input id="f_host" type="text" value="" />
+      </div>
+      <div>
+        <label for="f_preset">Latency Preset</label>
+        <select id="f_preset">
+          <option value="auto">Auto (20 ms Eth / 100 ms Wi-Fi)</option>
+          <option value="low">Low (20 ms)</option>
+          <option value="balanced">Balanced (40 ms)</option>
+          <option value="wifi">Wi-Fi (80 ms)</option>
+        </select>
+      </div>
+      <div>
+        <label for="f_fec">FEC Mode</label>
+        <select id="f_fec">
+          <option value="auto">Auto (disable Eth / rs8m Wi-Fi)</option>
+          <option value="disable">Disabled (Lowest Latency)</option>
+          <option value="rs8m">Reed-Solomon (rs8m)</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-grid" id="custom_ports" style="display:none">
+      <div><label for="f_sport">Source Port</label><input id="f_sport" type="number" min="1" max="65535" value="10001" /></div>
+      <div><label for="f_rport">Repair Port</label><input id="f_rport" type="number" min="1" max="65535" value="10002" /></div>
+      <div><label for="f_cport">Control Port</label><input id="f_cport" type="number" min="1" max="65535" value="10003" /></div>
+    </div>
+    <div class="btns">
+      <button onclick="saveRocSettings()">Apply &amp; Sync Receiver</button>
+      <button class="sec" onclick="loadLog()">Refresh Log</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>bluespin.service log</h2>
+    <pre class="log" id="log">Not loaded.</pre>
+  </div>
+
+  <footer>BlueSpin ROC __VERSION__ &middot; status refreshes every 1.5 s</footer>
+</div>
+<div id="toasts"></div>
+<script>
+let formInitialized = false;
+let lastErrorShown = '';
+
+function toast(msg, kind) {
+  const el = document.createElement('div');
+  el.className = 'toast ' + (kind || 'info');
+  el.textContent = msg;
+  document.getElementById('toasts').appendChild(el);
+  setTimeout(() => el.remove(), kind === 'err' ? 8000 : 4000);
+}
+
+function toggleCustomPorts() {
+  document.getElementById('custom_ports').style.display =
+    document.getElementById('f_zone').value === 'custom' ? 'grid' : 'none';
+}
+
+async function apiPost(url, body, confirmMsg, okMsg) {
+  if (confirmMsg && !window.confirm(confirmMsg)) return null;
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      toast(data.error || (url + ' failed with HTTP ' + r.status), 'err');
+      return null;
+    }
+    if (okMsg) toast(okMsg, 'ok');
+    refresh();
+    return data;
+  } catch (e) {
+    toast('Request to ' + url + ' failed: ' + e.message, 'err');
+    return null;
+  }
+}
+
+function numField(id, fallback) {
+  const raw = document.getElementById(id).value.trim();
+  const v = Number.parseInt(raw, 10);
+  if (!Number.isInteger(v) || v < 1 || v > 65535) {
+    toast(id.replace('f_', '') + ' port must be 1-65535 (got "' + raw + '")', 'err');
+    return null;
+  }
+  return v;
+}
+
+async function saveRocSettings() {
+  const zone = document.getElementById('f_zone').value;
+  const payload = {
+    target_zone: zone,
+    receiver_host: document.getElementById('f_host').value.trim(),
+    latency_preset: document.getElementById('f_preset').value,
+    fec_mode: document.getElementById('f_fec').value,
+  };
+  if (zone === 'custom') {
+    const s = numField('f_sport'), r = numField('f_rport'), c = numField('f_cport');
+    if (s === null || r === null || c === null) return;
+    payload.roc_source_port = s;
+    payload.roc_repair_port = r;
+    payload.roc_control_port = c;
+  }
+  await apiPost('/api/roc/settings', payload,
+    'Applying ROC settings restarts the network sink; audio may drop for a second.',
+    'ROC settings applied');
+}
+
+async function toggleAllow() {
+  const enabled = document.getElementById('btn_allow').dataset.allow !== 'true';
+  await apiPost('/api/bt/allow_connect', { enabled: enabled }, null,
+    enabled ? 'New connections allowed' : 'New connections blocked');
+}
+
+async function loadLog() {
+  try {
+    const r = await fetch('/api/logs?lines=100');
+    const d = await r.json();
+    document.getElementById('log').textContent =
+      d.error ? d.error : (d.lines && d.lines.length ? d.lines.join('\n') : '(no log output)');
+  } catch (e) {
+    document.getElementById('log').textContent = 'Could not load log: ' + e.message;
+  }
+}
+
+function setIfIdle(id, value) {
+  const el = document.getElementById(id);
+  if (document.activeElement !== el) el.value = value;
+}
+
+async function refresh() {
+  let s;
+  try {
+    const r = await fetch('/api/status');
+    s = await r.json();
+  } catch (e) {
+    document.getElementById('ip').textContent = 'Status request failed: ' + e.message;
+    return;
+  }
+  document.getElementById('title').textContent = s.friendly_name;
+  document.getElementById('ip').textContent = `IP: ${s.ip_address} (${s.net_interface}, ${s.net_is_wifi ? 'Wi-Fi' : 'Ethernet'})`;
+  document.getElementById('bt_dev').textContent = s.bt_connected ? `${s.bt_device_name} (${s.bt_device_mac})` : 'Waiting...';
+  document.getElementById('bt_stream').innerHTML = s.bt_streaming
+    ? '<span class="badge ok">PLAYING</span>' : '<span class="badge idle">IDLE</span>';
+  document.getElementById('bt_codec').textContent = s.bt_codec;
+  document.getElementById('bt_pair').innerHTML = s.bt_pairing_open
+    ? `<span class="badge ok">OPEN (${s.bt_pairing_remaining_s}s)</span>` : '<span class="badge idle">Closed</span>';
+  document.getElementById('bt_vol').textContent = s.bt_volume_pct + '%';
+  document.getElementById('bt_cnt').textContent = s.bt_paired_count;
+  document.getElementById('bt_list').textContent =
+    (s.bt_paired_devices && s.bt_paired_devices.length) ? s.bt_paired_devices.join(', ') : 'none';
+  const allow = document.getElementById('btn_allow');
+  allow.dataset.allow = s.bt_allow_connect ? 'true' : 'false';
+  allow.textContent = 'Allow Connect: ' + (s.bt_allow_connect ? 'yes' : 'no');
+  document.getElementById('lvl_bar').style.width = Math.min(100, Math.max(0, s.audio_level_pct || 0)) + '%';
+  document.getElementById('roc_zone').textContent = s.roc_target_zone_label;
+  document.getElementById('roc_target').textContent = `${s.roc_receiver_host}:${s.roc_source_port}`;
+  document.getElementById('roc_lat').textContent = `${s.roc_effective_latency_ms} ms / ${s.roc_fec_code}`;
+  document.getElementById('roc_link').innerHTML = s.roc_linked
+    ? '<span class="badge ok">LINKED</span>'
+    : (s.roc_sink_ready ? '<span class="badge idle">SINK READY</span>' : '<span class="badge bad">NOT READY</span>');
+
+  const banner = document.getElementById('banner');
+  if (s.roc_last_error) {
+    banner.className = 'banner error';
+    banner.textContent = 'ROC error: ' + s.roc_last_error;
+    if (s.roc_last_error !== lastErrorShown) toast('ROC error: ' + s.roc_last_error, 'err');
+    lastErrorShown = s.roc_last_error;
+  } else if (!s.roc_receiver_synced) {
+    banner.className = 'banner warn';
+    banner.textContent = 'Receiver has not confirmed the ROC config (check the dashboard on the receiver).';
+    lastErrorShown = '';
+  } else {
+    banner.className = 'banner';
+    banner.textContent = '';
+    lastErrorShown = '';
+  }
+
+  if (!formInitialized) {
+    setIfIdle('f_zone', s.roc_target_zone);
+    setIfIdle('f_host', s.roc_receiver_host);
+    setIfIdle('f_preset', s.roc_latency_preset);
+    setIfIdle('f_fec', s.roc_fec_mode);
+    setIfIdle('f_sport', s.roc_source_port);
+    setIfIdle('f_rport', s.roc_repair_port);
+    setIfIdle('f_cport', s.roc_control_port);
+    toggleCustomPorts();
+    formInitialized = true;
+  }
+}
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>

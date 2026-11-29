@@ -2,15 +2,79 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import contextlib
 import json
 import logging
 import os
-from pathlib import Path
 import socket
+import struct
+import sys
+import tempfile
+import threading
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_TRUE_VALUES = ("1", "true", "yes", "on")
+_FALSE_VALUES = ("0", "false", "no", "off")
+
+# settings.json is written from both the aiohttp handlers and the BlueZ D-Bus
+# thread, so writers must not interleave.
+_SETTINGS_LOCK = threading.Lock()
+
+
+def env_bool(name: str, default: bool) -> bool:
+    """Parse a boolean environment variable without crashing on typos."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    value = raw.strip().lower()
+    if value in _TRUE_VALUES:
+        return True
+    if value in _FALSE_VALUES:
+        return False
+    logger.warning("%s=%r is not a boolean; keeping %s", name, raw, default)
+    return default
+
+
+def _persisted_bool(key: str, raw: object, current: bool) -> bool:
+    """Coerce a hand-edited settings.json boolean without trusting bool(str)."""
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int) and raw in (0, 1):
+        return bool(raw)
+    if isinstance(raw, str):
+        value = raw.strip().lower()
+        if value in _TRUE_VALUES:
+            return True
+        if value in _FALSE_VALUES:
+            return False
+    logger.warning("settings.json %s=%r is not a boolean; keeping %s", key, raw, current)
+    return current
+
+
+def env_int(name: str, default: int, *, base: int = 10, minimum: int | None = None,
+            maximum: int | None = None) -> int:
+    """Parse an integer environment variable, logging (not raising) on bad input."""
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw.strip(), base)
+    except ValueError:
+        logger.warning("%s=%r is not an integer; keeping %s", name, raw, default)
+        return default
+    if minimum is not None and value < minimum:
+        logger.warning("%s=%s below minimum %s; using minimum", name, value, minimum)
+        return minimum
+    if maximum is not None and value > maximum:
+        logger.warning("%s=%s above maximum %s; using maximum", name, value, maximum)
+        return maximum
+    return value
+
 
 ZONE_PRESETS: dict[str, dict[str, Any]] = {
     "kitchen": {
@@ -47,31 +111,99 @@ def detect_local_ip(target_host: str = "192.168.1.17") -> str:
         return "No Net"
 
 
+def _read_sysfs(path: Path) -> str:
+    """Read a sysfs attribute, returning "" when absent or unreadable (never raises)."""
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return ""
+
+
+def _hex_to_ip(raw: str) -> str:
+    value = int(raw, 16)
+    packed = struct.pack("!L", value) if sys.byteorder == "big" else struct.pack("<L", value)
+    return socket.inet_ntoa(packed)
+
+
+def interface_for_target(routes: list[tuple[str, str, str, int]], target_ip: str) -> str | None:
+    """Longest-prefix match of target_ip against parsed /proc/net/route entries.
+
+    ``routes`` items are (interface, destination, mask, metric) as dotted-quad strings.
+    """
+    try:
+        target = socket.inet_aton(target_ip)
+    except OSError:
+        return None
+    best: tuple[int, int, str] | None = None
+    for iface, dest, mask, metric in routes:
+        dest_bytes = socket.inet_aton(dest)
+        mask_bytes = socket.inet_aton(mask)
+        matched = bytes(a & b for a, b in zip(target, mask_bytes, strict=True))
+        if matched != dest_bytes:
+            continue
+        prefix = sum(bin(byte).count("1") for byte in mask_bytes)
+        key = (-prefix, metric, iface)
+        if best is None or key < best:
+            best = key
+    return None if best is None else best[2]
+
+
+def _load_kernel_routes() -> list[tuple[str, str, str, int]]:
+    """Parse /proc/net/route into (iface, destination, mask, metric) dotted-quad rows."""
+    text = _read_sysfs(Path("/proc/net/route"))
+    if not text:
+        return []
+    rows: list[tuple[str, str, str, int]] = []
+    for line in text.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 8:
+            continue
+        try:
+            rows.append(
+                (fields[0], _hex_to_ip(fields[1]), _hex_to_ip(fields[7]), int(fields[6]))
+            )
+        except (ValueError, OSError):
+            continue
+    return rows
+
+
+def _interface_is_wifi(iface_path: Path) -> bool:
+    wireless = (iface_path / "wireless").is_dir()
+    phy80211 = (iface_path / "phy80211").exists()
+    return wireless or phy80211 or iface_path.name.startswith("wl")
+
+
 def detect_outbound_interface(target_host: str = "192.168.1.17") -> tuple[str, bool]:
     """Return (interface_name, is_wifi) for the active route to target_host."""
     local_ip = detect_local_ip(target_host)
     if local_ip == "No Net":
         return ("unknown", True)
 
-    net_dir = Path("/sys/class/net")
-    if net_dir.is_dir():
-        # Check operational interfaces; prefer matching wireless vs wired
+    routes = _load_kernel_routes()
+    iface_name: str | None = None
+    if routes:
+        iface_name = interface_for_target(routes, target_host)
+    if iface_name is None:
+        # Fallback: first up interface, preferring one with a wired carrier.
+        net_dir = Path("/sys/class/net")
+        if not net_dir.is_dir():  # pragma: no cover - non-Linux dev environments
+            return ("unknown", True)
         for iface_path in sorted(net_dir.iterdir()):
-            iface = iface_path.name
-            if iface == "lo":
+            if iface_path.name == "lo":
                 continue
-            oper = (iface_path / "operstate").read_text(encoding="utf-8", errors="ignore").strip()
-            if oper != "up":
+            if _read_sysfs(iface_path / "operstate") != "up":
                 continue
-            is_wifi = (iface_path / "wireless").is_dir() or iface.startswith("wl")
-            # If wired Ethernet is up with carrier, check if it holds the route
-            if not is_wifi and (iface_path / "carrier").exists():
-                carrier = (iface_path / "carrier").read_text(encoding="utf-8", errors="ignore").strip()
-                if carrier == "1":
-                    return (iface, False)
-            if is_wifi:
-                return (iface, True)
-    return ("eth0", False)
+            if not _interface_is_wifi(iface_path) and _read_sysfs(iface_path / "carrier") != "1":
+                continue
+            iface_name = iface_path.name
+            break
+    if iface_name is None:
+        return ("eth0", False)
+
+    iface_path = Path("/sys/class/net") / iface_name
+    if not iface_path.is_dir():
+        return (iface_name, iface_name.startswith("wl"))
+    return (iface_name, _interface_is_wifi(iface_path))
 
 
 @dataclass(slots=True)
@@ -82,6 +214,8 @@ class BlueSpinConfig:
     web_port: int = 8080
     data_dir: Path = Path("/var/lib/bluespin")
     log_level: str = "INFO"
+    # Stable identity for Home Assistant's device registry (machine-id by default).
+    device_id: str = ""
 
     # PipeWire / ROC network transport
     receiver_host: str = "192.168.1.17"
@@ -99,14 +233,26 @@ class BlueSpinConfig:
     pairing_window_s: int = 120
     allow_device_connect: bool = True
 
-    # Optional OLED (disabled by default in this phase)
-    oled_enabled: bool = False
-    oled_i2c_port: int = 1
-    oled_i2c_address: int = 0x3C
-
     @property
     def settings_path(self) -> Path:
         return self.data_dir / "settings.json"
+
+    def ensure_device_id(self) -> str:
+        """Return a stable device id, generating and persisting one if needed.
+
+        Prefers BLUESPIN_DEVICE_ID, then /etc/machine-id (stable per install),
+        then a UUID stored in settings.json (non-Linux dev machines).
+        """
+        if self.device_id:
+            return self.device_id
+        machine_id = _read_sysfs(Path("/etc/machine-id"))
+        if machine_id:
+            self.device_id = machine_id
+        else:
+            self.device_id = uuid.uuid4().hex
+            with contextlib.suppress(OSError):
+                self.save_persisted_settings()
+        return self.device_id
 
     def apply_zone_preset(self, zone: str) -> None:
         zone_key = zone.lower().strip()
@@ -124,14 +270,9 @@ class BlueSpinConfig:
         iface, is_wifi = detect_outbound_interface(self.receiver_host)
 
         preset_ms = LATENCY_PRESETS.get(self.latency_preset)
-        if preset_ms is None:
-            latency_ms = 100 if is_wifi else 20
-        else:
-            latency_ms = preset_ms
+        latency_ms = preset_ms if preset_ms is not None else (100 if is_wifi else 20)
 
-        if self.fec_mode == "auto":
-            fec_code = "rs8m" if is_wifi else "disable"
-        elif self.fec_mode in ("disable", "rs8m"):
+        if self.fec_mode in ("disable", "rs8m"):
             fec_code = self.fec_mode
         else:
             fec_code = "rs8m" if is_wifi else "disable"
@@ -143,31 +284,60 @@ class BlueSpinConfig:
             return
         try:
             data = json.loads(self.settings_path.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError):
             logger.warning("Ignoring unreadable settings file %s", self.settings_path)
             return
+        if not isinstance(data, dict):
+            logger.warning("Ignoring malformed settings file %s (not an object)",
+                           self.settings_path)
+            return
+
+        def _port(key: str, current: int) -> int:
+            raw = data.get(key, current)
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                logger.warning("settings.json %s=%r is not a port; keeping %s", key, raw, current)
+                return current
+            if not 1 <= value <= 65535:
+                logger.warning("settings.json %s=%s out of range; keeping %s", key, value, current)
+                return current
+            return value
 
         if "receiver_host" in data and data["receiver_host"]:
             self.receiver_host = str(data["receiver_host"]).strip()
         if "receiver_web_port" in data:
-            self.receiver_web_port = int(data["receiver_web_port"])
+            self.receiver_web_port = _port("receiver_web_port", self.receiver_web_port)
         if "target_zone" in data:
             zone = str(data["target_zone"]).lower().strip()
             if zone in ZONE_PRESETS:
                 self.apply_zone_preset(zone)
             else:
                 self.target_zone = "custom"
-                self.roc_source_port = int(data.get("roc_source_port", self.roc_source_port))
-                self.roc_repair_port = int(data.get("roc_repair_port", self.roc_repair_port))
-                self.roc_control_port = int(data.get("roc_control_port", self.roc_control_port))
+                self.roc_source_port = _port("roc_source_port", self.roc_source_port)
+                self.roc_repair_port = _port("roc_repair_port", self.roc_repair_port)
+                self.roc_control_port = _port("roc_control_port", self.roc_control_port)
         if "latency_preset" in data and str(data["latency_preset"]).lower() in LATENCY_PRESETS:
             self.latency_preset = str(data["latency_preset"]).lower()
         if "fec_mode" in data and str(data["fec_mode"]).lower() in VALID_FEC_MODES:
             self.fec_mode = str(data["fec_mode"]).lower()
+        if "allow_device_connect" in data:
+            self.allow_device_connect = _persisted_bool(
+                "allow_device_connect", data["allow_device_connect"], self.allow_device_connect
+            )
+        if "device_id" in data and not self.device_id:
+            self.device_id = str(data["device_id"]).strip()
 
     def save_persisted_settings(self) -> None:
+        """Write settings.json atomically, tolerating concurrent writers.
+
+        Both the BlueZ D-Bus thread (allow-connect toggle) and the aiohttp
+        handlers can save; a shared fixed temp name would let one replace
+        clobber the other's half-written file.
+        """
         self.data_dir.mkdir(parents=True, exist_ok=True)
         payload = {
+            "device_id": self.device_id,
             "receiver_host": self.receiver_host,
             "receiver_web_port": self.receiver_web_port,
             "target_zone": self.target_zone,
@@ -176,33 +346,64 @@ class BlueSpinConfig:
             "roc_control_port": self.roc_control_port,
             "latency_preset": self.latency_preset,
             "fec_mode": self.fec_mode,
+            "allow_device_connect": self.allow_device_connect,
         }
-        self.settings_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        text = json.dumps(payload, indent=2) + "\n"
+        with _SETTINGS_LOCK:
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(self.data_dir), prefix=".settings.", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_name, self.settings_path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_name)
+                raise
 
     @classmethod
     def from_env(cls) -> BlueSpinConfig:
         """Build configuration from BLUESPIN_* environment variables and persisted overrides."""
         default_name = f"BlueSpin {socket.gethostname()}"
+        latency_preset = os.environ.get("BLUESPIN_LATENCY_PRESET", "auto").strip().lower()
+        if latency_preset not in LATENCY_PRESETS:
+            logger.warning(
+                "BLUESPIN_LATENCY_PRESET=%r is not one of %s; using 'auto'",
+                latency_preset, sorted(LATENCY_PRESETS),
+            )
+            latency_preset = "auto"
+        fec_mode = os.environ.get("BLUESPIN_FEC_MODE", "auto").strip().lower()
+        if fec_mode not in VALID_FEC_MODES:
+            logger.warning(
+                "BLUESPIN_FEC_MODE=%r is not one of %s; using 'auto'",
+                fec_mode, list(VALID_FEC_MODES),
+            )
+            fec_mode = "auto"
+
         cfg = cls(
-            friendly_name=os.environ.get("BLUESPIN_NAME", default_name),
-            web_port=int(os.environ.get("BLUESPIN_WEB_PORT", "8080")),
+            friendly_name=os.environ.get("BLUESPIN_NAME") or default_name,
+            web_port=env_int("BLUESPIN_WEB_PORT", 8080, minimum=1, maximum=65535),
             data_dir=Path(os.environ.get("BLUESPIN_DATA_DIR", "/var/lib/bluespin")),
             log_level=os.environ.get("BLUESPIN_LOG_LEVEL", "INFO"),
-            receiver_host=os.environ.get("BLUESPIN_RECEIVER_HOST", "192.168.1.17"),
-            receiver_web_port=int(os.environ.get("BLUESPIN_RECEIVER_WEB_PORT", "80")),
-            target_zone=os.environ.get("BLUESPIN_TARGET_ZONE", "kitchen").lower(),
-            roc_source_port=int(os.environ.get("BLUESPIN_ROC_SOURCE_PORT", "10001")),
-            roc_repair_port=int(os.environ.get("BLUESPIN_ROC_REPAIR_PORT", "10002")),
-            roc_control_port=int(os.environ.get("BLUESPIN_ROC_CONTROL_PORT", "10003")),
-            latency_preset=os.environ.get("BLUESPIN_LATENCY_PRESET", "auto").lower(),
-            fec_mode=os.environ.get("BLUESPIN_FEC_MODE", "auto").lower(),
-            pairing_window_s=int(os.environ.get("BLUESPIN_PAIRING_WINDOW_S", "120")),
-            allow_device_connect=os.environ.get("BLUESPIN_ALLOW_CONNECT", "true").lower()
-            in ("1", "true", "yes"),
-            oled_enabled=os.environ.get("BLUESPIN_OLED_ENABLED", "false").lower()
-            in ("1", "true", "yes"),
-            oled_i2c_port=int(os.environ.get("BLUESPIN_OLED_I2C_PORT", "1")),
-            oled_i2c_address=int(os.environ.get("BLUESPIN_OLED_I2C_ADDR", "0x3C"), 0),
+            receiver_host=os.environ.get("BLUESPIN_RECEIVER_HOST", "192.168.1.17").strip(),
+            receiver_web_port=env_int("BLUESPIN_RECEIVER_WEB_PORT", 80, minimum=1, maximum=65535),
+            target_zone=os.environ.get("BLUESPIN_TARGET_ZONE", "kitchen").strip().lower(),
+            roc_source_port=env_int("BLUESPIN_ROC_SOURCE_PORT", 10001, minimum=1, maximum=65535),
+            roc_repair_port=env_int("BLUESPIN_ROC_REPAIR_PORT", 10002, minimum=1, maximum=65535),
+            roc_control_port=env_int("BLUESPIN_ROC_CONTROL_PORT", 10003, minimum=1, maximum=65535),
+            latency_preset=latency_preset,
+            fec_mode=fec_mode,
+            sample_rate=env_int("BLUESPIN_SAMPLE_RATE", 48000, minimum=8000, maximum=192000),
+            channels=env_int("BLUESPIN_CHANNELS", 2, minimum=1, maximum=8),
+            pairing_window_s=env_int("BLUESPIN_PAIRING_WINDOW_S", 120, minimum=5, maximum=3600),
+            allow_device_connect=env_bool("BLUESPIN_ALLOW_CONNECT", True),
+            device_id=(
+                os.environ.get("BLUESPIN_DEVICE_ID", "").strip()
+                or _read_sysfs(Path("/etc/machine-id"))
+            ),
         )
         if cfg.target_zone in ZONE_PRESETS:
             cfg.apply_zone_preset(cfg.target_zone)
@@ -219,6 +420,16 @@ class AppStatus:
     net_interface: str = "unknown"
     net_is_wifi: bool = True
 
+    # Identity for Home Assistant (device registry) and discovery
+    device_id: str = ""
+    hostname: str = ""
+    manufacturer: str = "BlueSpin"
+    model: str = "ROC Source"
+    api_version: int = 1
+    zone_options: list[str] = field(default_factory=list)
+    latency_options: list[str] = field(default_factory=list)
+    fec_options: list[str] = field(default_factory=list)
+
     # Bluetooth state
     bt_connected: bool = False
     bt_streaming: bool = False
@@ -230,6 +441,7 @@ class AppStatus:
     bt_codec: str = "Idle"
     bt_volume_pct: int = 75
     bt_paired_count: int = 0
+    bt_paired_devices: list[str] = field(default_factory=list)
     audio_level_pct: float = 0.0
 
     # ROC network transport state
@@ -240,11 +452,11 @@ class AppStatus:
     roc_repair_port: int = 10002
     roc_control_port: int = 10003
     roc_latency_preset: str = "auto"
-    roc_effective_latency_ms: int = 60
+    # Matches resolve_roc_params(): auto picks 100 ms when the uplink is Wi-Fi.
+    roc_effective_latency_ms: int = 100
     roc_fec_mode: str = "auto"
     roc_fec_code: str = "rs8m"
     roc_sink_ready: bool = False
     roc_linked: bool = False
     roc_receiver_synced: bool = False
     roc_last_error: str = ""
-    extra: dict[str, str] = field(default_factory=dict)

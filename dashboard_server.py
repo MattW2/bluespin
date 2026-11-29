@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Lightweight web dashboard for the Raspberry Pi Sendspin dual-zone audio receiver."""
 
-import fcntl
 import glob
 import importlib.metadata
 import json
+import logging
 import os
 import re
 import shlex
@@ -13,12 +13,18 @@ import struct
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.0"
+try:
+    import fcntl
+except ImportError:  # non-Linux dev box / CI: only get_iface_ipv4 needs it
+    fcntl = None
+
+APP_VERSION = "1.1.2"
+logger = logging.getLogger("pi-dashboard")
 
 ZONES = [
     {
@@ -63,6 +69,17 @@ ALLOWED_RESTARTS = {
     "beszel-agent",
 }
 
+# ROC zone names are the keys of /etc/roc-receivers.json and must match the
+# zone presets the source Pi sends. ldpc is not built into the roc-* tools here.
+ROC_ZONES = ("kitchen", "deck")
+VALID_ROC_FEC = ("disable", "rs8m")
+ROC_CONFIG_PATH = "/etc/roc-receivers.json"
+# lbu writes its archive through $TMPDIR; the tmpfs root is only 650 MB.
+LBU_COMMAND = ["env", "TMPDIR=/dev/shm", "lbu", "commit", "-d"]
+# Measured: 68 s on a Pi 3B SD card for a ~37 MB apkovl; leave real headroom so
+# a slow commit is not reported as a failure while it is still writing.
+LBU_TIMEOUT = 300
+
 LBU_WATCH_PATHS = [
     "/etc/sendspin/boss/identity-daemon.json",
     "/etc/sendspin/boss/pairing-store-daemon.json",
@@ -91,7 +108,25 @@ LBU_WATCH_PATHS = [
 _METRICS_LOCK = threading.Lock()
 _PREV_CPU = None
 _PREV_NET = {}
-_ACTION_LOCK = threading.Lock()
+# One lock per action class: a 20-second `rc-service restart` must not block an
+# LBU commit or a ROC config change, but two restarts of the same service must
+# not race each other.
+_LBU_LOCK = threading.Lock()
+_ROC_LOCK = threading.Lock()
+_MIXER_LOCK = threading.Lock()
+_STATUS_LOCK = threading.Lock()
+_STATUS_CACHE = {"payload": None, "collected": 0.0}
+_SERVICE_LOCKS = {}
+_SERVICE_LOCKS_GUARD = threading.Lock()
+
+
+def service_lock(service_name):
+    with _SERVICE_LOCKS_GUARD:
+        lock = _SERVICE_LOCKS.get(service_name)
+        if lock is None:
+            lock = threading.Lock()
+            _SERVICE_LOCKS[service_name] = lock
+        return lock
 
 try:
     SENDSPIN_VERSION = importlib.metadata.version("sendspin")
@@ -106,10 +141,51 @@ except Exception:
 
 def read_text(path, default=""):
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return f.read()
     except OSError:
         return default
+
+
+def tail_lines(path, count=120, max_bytes=256 * 1024):
+    """Return at most `count` trailing lines, reading only the last `max_bytes`.
+
+    The receiver logs live on a tmpfs root, so an unbounded read of a runaway
+    log both burns RAM and stalls every /api/status poll.
+    """
+    try:
+        with open(path, "rb") as fh:
+            try:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - max_bytes))
+                if size > max_bytes:
+                    fh.readline()  # skip the truncated first line
+            except OSError:
+                fh.seek(0)
+            data = fh.read()
+    except OSError:
+        return []
+    return data.decode("utf-8", "replace").splitlines()[-count:]
+
+
+def write_json_atomic(path, payload, backup=True):
+    """Replace a JSON file in one step so a crash cannot leave it half-written."""
+    directory = os.path.dirname(path) or "."
+    tmp_path = os.path.join(directory, f".{os.path.basename(path)}.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    if backup and os.path.exists(path):
+        try:
+            backup_path = path + ".bak"
+            with open(path, "rb") as src, open(backup_path, "wb") as dst:
+                dst.write(src.read())
+        except OSError:
+            pass
+    os.replace(tmp_path, path)
 
 
 def run_cmd(cmd, timeout=5):
@@ -311,7 +387,7 @@ def get_storage_metrics():
             apkovl_info = {
                 "filename": os.path.basename(p),
                 "size_mb": round(st.st_size / (1024 * 1024), 2),
-                "modified_at": datetime.fromtimestamp(apkovl_mtime, tz=timezone.utc).isoformat(),
+                "modified_at": datetime.fromtimestamp(apkovl_mtime, tz=UTC).isoformat(),
                 "uncommitted_files": uncommitted_files,
             }
         except OSError:
@@ -326,6 +402,8 @@ def get_storage_metrics():
 
 def get_iface_ipv4(iface):
     """Pure-Python SIOCGIFADDR lookup without spawning `ip` subprocess."""
+    if fcntl is None:
+        return []
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         packed = fcntl.ioctl(
@@ -395,7 +473,7 @@ def get_system_info():
         "kernel": os.uname().release,
         "arch": os.uname().machine,
         "uptime_seconds": uptime_sec,
-        "server_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S %Z").strip(),
+        "server_time": datetime.now(UTC).isoformat(timespec="seconds"),
         "sendspin_version": SENDSPIN_VERSION,
         "aiosendspin_version": AIOSENDSPIN_VERSION,
         "dashboard_version": APP_VERSION,
@@ -459,13 +537,27 @@ def get_alsa_cards():
     return cards
 
 
+def _first_playback_pcm(card_dir):
+    """First playback stream directory of a card (some DACs expose pcm2p first)."""
+    try:
+        names = sorted(os.listdir(card_dir))
+    except OSError:
+        return None
+    for name in names:
+        m = re.match(r"^pcm(\d+)p$", name)
+        if m and os.path.isdir(os.path.join(card_dir, name, "sub0")):
+            return name
+    return None
+
+
 def get_alsa_playback_state(card_idx):
     card_dir = f"/proc/asound/card{card_idx}"
     if not os.path.isdir(card_dir):
-        return {"present": False, "state": "disconnected", "hw_params": None}
+        return {"present": False, "state": "disconnected", "hw_params": None, "pcm": None}
 
-    status_text = read_text(os.path.join(card_dir, "pcm0p/sub0/status")).strip()
-    hw_text = read_text(os.path.join(card_dir, "pcm0p/sub0/hw_params")).strip()
+    pcm = _first_playback_pcm(card_dir) or "pcm0p"
+    status_text = read_text(os.path.join(card_dir, pcm, "sub0/status")).strip()
+    hw_text = read_text(os.path.join(card_dir, pcm, "sub0/hw_params")).strip()
 
     state = "idle"
     if "state: RUNNING" in status_text:
@@ -482,7 +574,7 @@ def get_alsa_playback_state(card_idx):
                 k, v = line.split(":", 1)
                 hw_info[k.strip()] = v.strip()
 
-    return {"present": True, "state": state, "hw_params": hw_info or None}
+    return {"present": True, "state": state, "hw_params": hw_info or None, "pcm": pcm}
 
 
 def get_mixer_volume(card_idx, control_name):
@@ -502,10 +594,50 @@ def get_mixer_volume(card_idx, control_name):
     }
 
 
-def parse_sendspin_log(log_path, has_paired_records=False):
-    content = read_text(log_path)
-    lines = content.splitlines()
-    recent = lines[-100:] if lines else []
+def zone_config(zone):
+    """Current effective per-zone settings from /etc/conf.d/<service>."""
+    conf = parse_conf_file(zone["conf"])
+    args = parse_sendspin_args(conf.get("SENDSPIN_ARGS", ""))
+    raw_dev = args.get("audio-device", "")
+    return {
+        "name": conf.get("SENDSPIN_NAME", zone["service"]),
+        "card": int(raw_dev) if raw_dev.isdigit() else zone["default_card"],
+        "mixer": conf.get("SENDSPIN_MIXER", zone["mixer"]),
+        "port": int(args["port"]) if args.get("port", "").isdigit() else None,
+        "settings_dir": args.get("settings-dir"),
+    }
+
+
+def set_zone_volume(zone_id, percent=None, muted=None):
+    """Write a zone's hardware mixer. Returns (ok, message, state)."""
+    zone = next((z for z in ZONES if z["id"] == zone_id), None)
+    if zone is None:
+        choices = ", ".join(z["id"] for z in ZONES)
+        return False, f"Unknown zone {zone_id!r}; choose one of {choices}", None
+
+    effective = zone_config(zone)
+    card, control = effective["card"], effective["mixer"]
+    if not os.path.isdir(f"/proc/asound/card{card}"):
+        return False, f"Sound card {card} ({zone['hardware_label']}) is not present", None
+
+    commands = []
+    if percent is not None:
+        commands.append(["amixer", "-q", "-c", str(card), "sset", control, f"{percent}%"])
+    if muted is not None:
+        commands.append(["amixer", "-q", "-c", str(card), "sset", control, "mute" if muted else "unmute"])
+    if not commands:
+        return False, "Nothing to change: send percent and/or muted", None
+
+    for cmd in commands:
+        rc, out, err = run_cmd(cmd, timeout=5)
+        if rc != 0:
+            return False, f"{cmd[0]} {control} failed: {err or out}", None
+    return True, f"Set {control} on card {card}", get_mixer_volume(card, control)
+
+
+def parse_sendspin_log(log_path, has_paired_records=False, tail=400, recent_count=25):
+    lines = tail_lines(log_path, count=tail)
+    recent = lines[-recent_count:] if lines else []
 
     latest_daemon_idx = 0
     for idx, line in enumerate(lines):
@@ -554,7 +686,8 @@ def parse_sendspin_log(log_path, has_paired_records=False):
             latest_pairing_code = m.group(1)
             pairing_code_active = True
 
-    # Fallback: check full log history for last historical pairing code if none in current run
+    # Fallback: search the tail window for the last historical pairing code
+    # (the daemon may have restarted before the window we keep).
     if latest_pairing_code is None:
         for line in lines:
             m = re.search(r"enter pairing code\s+([0-9-]+)\s+on the server", line, re.IGNORECASE)
@@ -617,12 +750,12 @@ def get_zones_status(procs):
 
     for zone in ZONES:
         conf = parse_conf_file(zone["conf"])
-        args = parse_sendspin_args(conf.get("SENDSPIN_ARGS", ""))
-        name = conf.get("SENDSPIN_NAME", zone["service"])
+        effective = zone_config(zone)
+        name = effective["name"]
         manufacturer = conf.get("SENDSPIN_MANUFACTURER")
-        port = int(args["port"]) if args.get("port", "").isdigit() else None
-        card_idx = int(args["audio-device"]) if args.get("audio-device", "").isdigit() else zone["default_card"]
-        settings_dir = args.get("settings-dir")
+        port = effective["port"]
+        card_idx = effective["card"]
+        settings_dir = effective["settings_dir"]
 
         svc_status = get_service_status_fast(zone["service"], procs)
         proc = find_process_by_settings_dir(settings_dir, zone["service"], procs)
@@ -680,7 +813,7 @@ def get_aux_services_status(procs):
         status = get_service_status_fast(svc["service"], procs)
         logs = []
         if svc["log"]:
-            logs = read_text(svc["log"]).splitlines()[-60:]
+            logs = tail_lines(svc["log"], count=25)
         warning = detect_service_warning(svc["service"], logs)
         out.append({
             "service": svc["service"],
@@ -695,63 +828,178 @@ def get_aux_services_status(procs):
 
 
 def get_roc_status():
-    cfg_raw = read_text("/etc/roc-receivers.json")
+    cfg_raw = read_text(ROC_CONFIG_PATH)
     zones = {}
+    config_error = None
     if cfg_raw:
         try:
             zones = json.loads(cfg_raw)
-        except json.JSONDecodeError:
-            zones = {}
+            if not isinstance(zones, dict):
+                config_error = f"{ROC_CONFIG_PATH} is not a JSON object"
+                zones = {}
+        except json.JSONDecodeError as exc:
+            config_error = f"{ROC_CONFIG_PATH} is invalid: {exc}"
     return {
         "service_status": get_service_status_fast("roc-receivers"),
         "zones": zones,
+        "configured_zones": [z for z in ROC_ZONES if isinstance(zones.get(z), dict)],
+        "unknown_zones": sorted(k for k in zones if k not in ROC_ZONES),
+        "allowed_zones": list(ROC_ZONES),
+        "config_error": config_error,
+        "valid_fec_codes": list(VALID_ROC_FEC),
     }
 
 
-def apply_roc_config(payload):
-    cfg_path = "/etc/roc-receivers.json"
+def log_source_path(service):
+    """Resolve a whitelisted service name to its log path (never a caller path)."""
+    for zone in ZONES:
+        if zone["service"] == service:
+            return zone["log"]
+    for svc in AUX_SERVICES:
+        if svc["service"] == service and svc["log"]:
+            return svc["log"]
+    return None
+
+
+def validate_roc_payload(payload):
+    """Validate a ROC config POST. Returns (zone, latency_ms, fec_code, error)."""
+    if not isinstance(payload, dict):
+        return None, None, None, "Body must be a JSON object"
+
+    zone = str(payload.get("zone") or "").lower().strip()
+    if zone and zone not in ROC_ZONES:
+        return None, None, None, f"Unknown zone {zone!r}; choose one of {list(ROC_ZONES)}"
+
+    latency_ms = None
+    if payload.get("latency_ms") is not None:
+        try:
+            latency_ms = int(payload["latency_ms"])
+        except (TypeError, ValueError):
+            return None, None, None, "latency_ms must be an integer"
+        if not 10 <= latency_ms <= 500:
+            return None, None, None, "latency_ms must be between 10 and 500"
+
+    fec_code = None
+    if payload.get("fec_code") is not None:
+        fec_code = str(payload["fec_code"]).lower().strip()
+        if fec_code not in VALID_ROC_FEC:
+            return None, None, None, f"fec_code {fec_code!r} must be one of {list(VALID_ROC_FEC)}"
+
+    if latency_ms is None and fec_code is None:
+        return None, None, None, "Nothing to change: send latency_ms and/or fec_code"
+
+    return (zone or None), latency_ms, fec_code, None
+
+
+def apply_roc_config(zone, latency_ms, fec_code):
+    """Write per-zone ROC settings and reload the receivers.
+
+    Returns (ok, message, config). Restarting `roc-receivers` drops audio in
+    *both* zones, so an unchanged request is a successful no-op.
+    """
+    cfg_path = ROC_CONFIG_PATH
     try:
-        with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-    except Exception:
-        cfg = {}
+        with open(cfg_path, "rb") as f:
+            original_raw = f.read()
+        cfg = json.loads(original_raw.decode("utf-8"))
+    except json.JSONDecodeError as exc:
+        return False, f"{cfg_path} is not valid JSON: {exc}", {}
+    except OSError as exc:
+        return False, f"Could not read {cfg_path}: {exc}", {}
 
-    target_zone = str(payload.get("zone") or "").lower().strip()
-    targets = [target_zone] if target_zone in ("kitchen", "deck") else ["kitchen", "deck"]
+    if not isinstance(cfg, dict):
+        return False, f"{cfg_path} must contain a JSON object", {}
+
+    targets = [zone] if zone else [z for z in ROC_ZONES if z in cfg]
+    changed = []
     for z in targets:
-        if z not in cfg or not isinstance(cfg[z], dict):
+        entry = cfg.get(z)
+        if not isinstance(entry, dict):
             continue
-        if "latency_ms" in payload and payload["latency_ms"] is not None:
-            cfg[z]["latency_ms"] = max(10, min(500, int(payload["latency_ms"])))
-        if "fec_code" in payload and payload["fec_code"] in ("disable", "rs8m", "ldpc"):
-            cfg[z]["fec_code"] = payload["fec_code"]
+        touched = False
+        if latency_ms is not None and entry.get("latency_ms") != latency_ms:
+            entry["latency_ms"] = latency_ms
+            touched = True
+        if fec_code is not None and entry.get("fec_code") != fec_code:
+            entry["fec_code"] = fec_code
+            touched = True
+        if touched:
+            changed.append(z)
 
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2)
+    if not changed:
+        if targets:
+            return True, f"ROC config for {', '.join(targets)} already matches; nothing restarted", cfg
+        return False, f"{cfg_path} has no writable zone entries ({'/ '.join(ROC_ZONES)})", cfg
 
-    rc1, out1, err1 = run_cmd(["/usr/bin/configure-roc-receivers"], timeout=5)
-    if rc1 != 0:
-        return False, f"configure-roc-receivers failed: {err1 or out1}", cfg
-    rc2, out2, err2 = run_cmd(["rc-service", "roc-receivers", "restart"], timeout=15)
-    if rc2 != 0:
-        return False, f"roc-receivers restart failed: {err2 or out2}", cfg
-    return True, "Updated ROC receiver config", cfg
+    try:
+        write_json_atomic(cfg_path, cfg)
+    except OSError as exc:
+        return False, f"Could not write {cfg_path}: {exc}", cfg
+
+    rc1, out1, err1 = run_cmd(["/usr/bin/configure-roc-receivers"], timeout=10)
+    if rc1 == 0:
+        rc2, out2, err2 = run_cmd(["rc-service", "roc-receivers", "restart"], timeout=15)
+        if rc2 == 0:
+            return (
+                True,
+                f"Updated ROC config for {', '.join(changed)} - "
+                "Commit LBU to keep it after reboot",
+                cfg,
+            )
+        failure = f"roc-receivers restart failed: {err2 or out2}"
+    else:
+        failure = f"configure-roc-receivers failed: {err1 or out1}"
+
+    # Roll back so the on-disk config still matches the receivers that are
+    # (partly) running, then best-effort reload the previous state.
+    try:
+        tmp_path = cfg_path + ".rollback"
+        with open(tmp_path, "wb") as f:
+            f.write(original_raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, cfg_path)
+        run_cmd(["/usr/bin/configure-roc-receivers"], timeout=10)
+        run_cmd(["rc-service", "roc-receivers", "restart"], timeout=15)
+        rolled_back = "previous config restored"
+    except OSError as exc:
+        rolled_back = f"ROLLBACK FAILED ({exc}) - check {cfg_path}.bak"
+    return False, f"{failure}; {rolled_back}", cfg
 
 
-def collect_full_status():
-    procs = scan_processes()
-    return {
-        "system": get_system_info(),
-        "cpu": get_cpu_metrics(),
-        "thermal": get_thermal_and_power(),
-        "memory": get_memory_metrics(),
-        "storage": get_storage_metrics(),
-        "network": get_network_metrics(),
-        "zones": get_zones_status(procs),
-        "roc": get_roc_status(),
-        "services": get_aux_services_status(procs),
-        "alsa_cards": list(get_alsa_cards().values()),
-    }
+def invalidate_status_cache():
+    """Drop the cached snapshot so the next poll reflects a completed action."""
+    with _STATUS_LOCK:
+        _STATUS_CACHE["payload"] = None
+        _STATUS_CACHE["collected"] = 0.0
+
+
+def collect_full_status(max_age_s=1.5):
+    """Build one status snapshot; concurrent pollers share it (single-flight).
+
+    Without this, N dashboard tabs plus the HA sensor each trigger a full
+    /proc scan and each corrupt the others' CPU/net delta windows.
+    """
+    now = time.monotonic()
+    with _STATUS_LOCK:
+        if _STATUS_CACHE["payload"] is not None and now - _STATUS_CACHE["collected"] < max_age_s:
+            return _STATUS_CACHE["payload"]
+        procs = scan_processes()
+        payload = {
+            "system": get_system_info(),
+            "cpu": get_cpu_metrics(),
+            "thermal": get_thermal_and_power(),
+            "memory": get_memory_metrics(),
+            "storage": get_storage_metrics(),
+            "network": get_network_metrics(),
+            "zones": get_zones_status(procs),
+            "roc": get_roc_status(),
+            "services": get_aux_services_status(procs),
+            "alsa_cards": list(get_alsa_cards().values()),
+        }
+        _STATUS_CACHE["payload"] = payload
+        _STATUS_CACHE["collected"] = now
+        return payload
 
 
 HTML_PAGE = r"""<!DOCTYPE html>
@@ -780,6 +1028,22 @@ HTML_PAGE = r"""<!DOCTYPE html>
     --radius: 14px;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  /* Light theme: toggled from the header, remembered in localStorage. */
+  body.light {
+    --bg: #f1f5f9;
+    --panel: #ffffff;
+    --panel-2: #f8fafc;
+    --border: #cbd5e1;
+    --text: #0f172a;
+    --muted: #52627a;
+    --accent-soft: rgba(59, 130, 246, 0.12);
+    --green-soft: rgba(34, 197, 94, 0.14);
+    --amber-soft: rgba(245, 158, 11, 0.18);
+    --red-soft: rgba(239, 68, 68, 0.14);
+  }
+  body.light {
+    background: radial-gradient(circle at top right, #e2e8f0 0%, var(--bg) 45%);
   }
   * { box-sizing: border-box; }
   body {
@@ -900,7 +1164,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .pairing-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
     gap: 14px;
     margin-bottom: 18px;
   }
@@ -934,7 +1198,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .zones-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
     gap: 16px;
   }
   @media (max-width: 500px) {
@@ -955,6 +1219,28 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
   .card-title { font-size: 1.08rem; font-weight: 700; margin: 0; }
   .card-sub { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
+  .control-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  .control-row label { font-size: 0.78rem; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+  .control-row input[type="number"], .control-row select {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+    font: inherit;
+    font-size: 0.86rem;
+    width: 110px;
+  }
+  .control-row input[type="range"] { flex: 1 1 140px; accent-color: var(--accent); min-width: 120px; }
+  .control-value { font-size: 0.82rem; font-weight: 700; min-width: 46px; text-align: right; }
 
   .kv-grid {
     display: grid;
@@ -988,7 +1274,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .health-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
     gap: 14px;
   }
   .metric-big {
@@ -1003,7 +1289,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   .services-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
     gap: 10px;
   }
   .service-tile {
@@ -1030,6 +1316,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   }
   .log-box {
     background: #070a10;
+    color: #cbd5e1;
     border: 1px solid var(--border);
     border-radius: 12px;
     padding: 12px 14px;
@@ -1085,6 +1372,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <button id="toggle-auto" class="primary" onclick="toggleAuto()">Auto-refresh: ON (3s)</button>
       <button onclick="fetchStatus()">Refresh Now</button>
       <button id="lbu-btn" class="ok-btn" onclick="commitLbu()">Commit LBU</button>
+      <button id="theme-btn" onclick="toggleTheme()">Theme: Dark</button>
     </div>
   </header>
 
@@ -1098,6 +1386,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="zones-grid" id="zones-grid"></div>
 
   <div class="section-title"><span>Bluetooth / ROC Network Receivers (PipeWire Mixer)</span></div>
+  <div id="roc-error"></div>
   <div class="zones-grid" id="roc-grid"></div>
 
   <div class="section-title"><span>Raspberry Pi Health</span></div>
@@ -1109,6 +1398,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="section-title"><span>Live Logs</span></div>
   <div class="card">
     <div class="tabs" id="log-tabs"></div>
+    <div class="control-row" style="margin-top:8px;">
+      <button class="sm" onclick="loadLogTail()">Load last 500 lines</button>
+      <span class="metric-sub">Status polls only carry a short tail; fetch the full tail on demand.</span>
+    </div>
     <div class="log-box" id="log-box">Loading logs...</div>
   </div>
 </div>
@@ -1153,12 +1446,130 @@ function fmtDate(iso) {
   }
 }
 
-function showToast(msg) {
+function showToast(msg, isError) {
   const el = document.getElementById("toast");
   el.textContent = msg;
+  el.style.background = isError ? "var(--red)" : "";
   el.style.display = "block";
   clearTimeout(el._t);
-  el._t = setTimeout(() => { el.style.display = "none"; }, 3200);
+  el._t = setTimeout(() => { el.style.display = "none"; }, isError ? 6000 : 3200);
+}
+
+// Edits made in a control are kept across the 3s re-render, so a slider
+// mid-drag is not stomped by the next poll.
+const volumeDraft = {};
+const rocDraft = {};
+
+// A poll must never yank an element out from under the user: replacing the grid
+// while a text/number field has focus loses keystrokes, and replacing a range
+// input mid-drag cancels the drag. Buttons must NOT block rendering, otherwise
+// clicking "Set Volume" or "Restart" would freeze the card it lives in.
+function containerBusy(el) {
+  if (!el) return false;
+  if (el.dataset.pointer === "1") return true;
+  const active = document.activeElement;
+  if (!active || active === el || !el.contains(active)) return false;
+  return (
+    active.tagName === "INPUT" ||
+    active.tagName === "SELECT" ||
+    active.tagName === "TEXTAREA"
+  );
+}
+
+function renderGrid(id, html) {
+  const el = document.getElementById(id);
+  if (containerBusy(el)) return false;
+  el.innerHTML = html;
+  return true;
+}
+
+document.addEventListener("pointerdown", (e) => {
+  const grid = e.target.closest ? e.target.closest(".zones-grid") : null;
+  if (grid) grid.dataset.pointer = "1";
+});
+for (const evt of ["pointerup", "pointercancel"]) {
+  document.addEventListener(evt, () => {
+    document.querySelectorAll(".zones-grid").forEach((g) => delete g.dataset.pointer);
+  });
+}
+
+function toggleTheme() {
+  const light = document.body.classList.toggle("light");
+  document.getElementById("theme-btn").textContent = light ? "Theme: Light" : "Theme: Dark";
+  try { localStorage.setItem("pi-dash-theme", light ? "light" : "dark"); } catch (e) {}
+}
+
+(function applySavedTheme() {
+  let saved = null;
+  try { saved = localStorage.getItem("pi-dash-theme"); } catch (e) {}
+  if (saved === null && window.matchMedia) {
+    saved = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  if (saved === "light") {
+    document.body.classList.add("light");
+    document.getElementById("theme-btn").textContent = "Theme: Light";
+  }
+})();
+
+async function postJson(url, body) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  let j = {};
+  try { j = await r.json(); } catch (e) {}
+  return { ok: r.ok, message: j.message || j.error || `${url} -> HTTP ${r.status}`, data: j };
+}
+
+async function setVolume(zoneId) {
+  const slider = document.getElementById(`vol-${zoneId}`);
+  if (!slider) return;
+  const percent = parseInt(slider.value, 10);
+  if (!Number.isInteger(percent) || percent < 0 || percent > 100) {
+    showToast("Volume must be 0-100", true);
+    return;
+  }
+  const res = await postJson("/api/action/volume", { zone: zoneId, percent });
+  showToast(res.message, !res.ok);
+  if (res.ok) delete volumeDraft[zoneId];
+  fetchStatus();
+}
+
+async function setMute(zoneId, muted) {
+  const res = await postJson("/api/action/mute", { zone: zoneId, muted });
+  showToast(res.message, !res.ok);
+  fetchStatus();
+}
+
+async function applyRocZone(zoneId) {
+  const latEl = document.getElementById(`roc-lat-${zoneId}`);
+  const fecEl = document.getElementById(`roc-fec-${zoneId}`);
+  const latency = parseInt(latEl.value, 10);
+  if (!Number.isInteger(latency) || latency < 10 || latency > 500) {
+    showToast("Latency must be 10-500 ms", true);
+    return;
+  }
+  if (!confirm(`Apply ROC config for ${zoneId}? The roc-receivers service restarts (both zones drop audio) only if a value actually changed.`)) {
+    return;
+  }
+  const res = await postJson("/api/roc/config", { zone: zoneId, latency_ms: latency, fec_code: fecEl.value });
+  showToast(res.message, !res.ok);
+  if (res.ok) { delete rocDraft[zoneId]; setTimeout(fetchStatus, 1200); }
+}
+
+async function loadLogTail() {
+  if (!activeLogTab) return;
+  try {
+    const r = await fetch(`/api/logs?service=${encodeURIComponent(activeLogTab)}&tail=500`);
+    const j = await r.json();
+    if (!j.ok) { showToast(j.error || "Could not load log", true); return; }
+    deepLogLines = { service: activeLogTab, lines: j.lines };
+    renderLogBox(j.lines);
+    showToast(`Loaded ${j.lines.length} lines from ${j.log_path}`);
+  } catch (e) {
+    showToast("Log request failed: " + e.message, true);
+  }
 }
 
 function copyText(text, label) {
@@ -1234,15 +1645,15 @@ async function restartService(svc) {
 }
 
 async function commitLbu() {
-  if (!confirm("Commit current Alpine overlay & pairing files to SD card (lbu commit -d)?")) return;
-  showToast("Running lbu commit -d...");
+  if (!confirm("Commit current Alpine overlay & pairing files to SD card (lbu commit -d)?\n\nThis takes about a minute on a Pi 3B SD card.")) return;
+  showToast("Committing overlay to SD card... this takes about a minute");
   try {
     const r = await fetch("/api/action/lbu-commit", { method: "POST" });
     const j = await r.json();
-    showToast(j.message || (j.ok ? "LBU committed to SD card" : "LBU commit failed"));
+    showToast(j.message || (j.ok ? "LBU committed to SD card" : "LBU commit failed"), !r.ok);
     fetchStatus();
   } catch (e) {
-    showToast("LBU commit failed: " + e.message);
+    showToast("LBU commit failed: " + e.message, true);
   }
 }
 
@@ -1285,7 +1696,8 @@ function render(data) {
     `<span>Sendspin <strong>${esc(sys.sendspin_version)}</strong> / aiosendspin ${esc(sys.aiosendspin_version)}</span>`,
     `<span>Uptime: <strong>${fmtUptime(sys.uptime_seconds)}</strong></span>`,
   ].join("");
-  document.getElementById("last-updated").textContent = `Updated ${sys.server_time}`;
+  document.getElementById("last-updated").textContent =
+    `Updated ${new Date(sys.server_time).toLocaleTimeString()}`;
 
   // Pairing spotlight
   document.getElementById("pairing-grid").innerHTML = data.zones.map(z => {
@@ -1318,7 +1730,7 @@ function render(data) {
   }).join("");
 
   // Zones
-  document.getElementById("zones-grid").innerHTML = data.zones.map(z => {
+  renderGrid("zones-grid", data.zones.map(z => {
     const mixer = z.mixer;
     const volPct = mixer && mixer.percent !== null ? mixer.percent : (z.last_volume_pct ?? 0);
     const alsaState = z.alsa.present ? z.alsa.state : "disconnected";
@@ -1374,15 +1786,47 @@ function render(data) {
           </div>
           <div class="bar-track"><div class="bar-fill ${mixer && mixer.muted ? "warn" : ""}" style="width:${volPct}%"></div></div>
         </div>
+
+        <div class="control-row">
+          <input type="range" min="0" max="100" step="5" id="vol-${z.id}"
+                 value="${volumeDraft[z.id] !== undefined ? volumeDraft[z.id] : volPct}"
+                 ${mixer ? "" : "disabled"}
+                 oninput="volumeDraft['${z.id}']=this.value; document.getElementById('vol-label-${z.id}').textContent=this.value+'%'">
+          <span class="control-value" id="vol-label-${z.id}">${volumeDraft[z.id] !== undefined ? volumeDraft[z.id] : volPct}%</span>
+          <button class="sm" onclick="setVolume('${z.id}')" ${mixer ? "" : "disabled"}>Set Volume</button>
+          <button class="sm" onclick="setMute('${z.id}', ${mixer && mixer.muted ? "false" : "true"})" ${mixer ? "" : "disabled"}>
+            ${mixer && mixer.muted ? "Unmute" : "Mute"}
+          </button>
+        </div>
         ${usbWarning}
       </div>
     `;
-  }).join("");
+  }).join(""));
 
   // ROC Receivers
   const roc = data.roc || { service_status: "unknown", zones: {} };
-  const rocEntries = Object.entries(roc.zones || {});
-  document.getElementById("roc-grid").innerHTML = rocEntries.length
+  const rocService = "roc-receivers";
+  const rocZoneIds = roc.configured_zones || Object.keys(roc.zones || {});
+  const rocEntries = rocZoneIds
+    .filter((zid) => roc.zones && roc.zones[zid])
+    .map((zid) => [zid, roc.zones[zid]]);
+  const fecOptions = roc.valid_fec_codes || ["disable", "rs8m"];
+  const rocBannerParts = [];
+  if (roc.config_error) {
+    rocBannerParts.push(
+      `ROC config problem: ${esc(roc.config_error)} (a backup is kept at <code>/etc/roc-receivers.json.bak</code>)`
+    );
+  }
+  if (roc.unknown_zones && roc.unknown_zones.length) {
+    rocBannerParts.push(
+      `Ignoring unknown ROC zone keys in <code>/etc/roc-receivers.json</code>: ${esc(roc.unknown_zones.join(", "))}`
+    );
+  }
+  const rocBanner = rocBannerParts.length
+    ? `<div class="alert-banner">${rocBannerParts.join("<br>")}</div>`
+    : "";
+  document.getElementById("roc-error").innerHTML = rocBanner;
+  renderGrid("roc-grid", rocEntries.length
     ? rocEntries.map(([zid, zc]) => `
       <div class="card">
         <div class="card-header">
@@ -1396,9 +1840,23 @@ function render(data) {
           <div><div class="kv-label">Target Latency</div><div class="kv-val">${esc(zc.latency_ms)} ms</div></div>
           <div><div class="kv-label">FEC Mode</div><div class="kv-val mono">${esc(zc.fec_code)}</div></div>
         </div>
+        <div class="control-row">
+          <label>Latency (ms)
+            <input type="number" min="10" max="500" step="5" id="roc-lat-${zid}"
+                   value="${rocDraft[zid] && rocDraft[zid].latency !== undefined ? rocDraft[zid].latency : zc.latency_ms}"
+                   oninput="rocDraft['${zid}'] = Object.assign(rocDraft['${zid}'] || {}, { latency: this.value })">
+          </label>
+          <label>FEC
+            <select id="roc-fec-${zid}" onchange="rocDraft['${zid}'] = Object.assign(rocDraft['${zid}'] || {}, { fec: this.value })">
+              ${fecOptions.map(f => `<option value="${esc(f)}" ${((rocDraft[zid] && rocDraft[zid].fec) || zc.fec_code) === f ? "selected" : ""}>${esc(f)}</option>`).join("")}
+            </select>
+          </label>
+          <button class="sm" onclick="applyRocZone('${zid}')">Apply (drops audio only if changed)</button>
+          <button class="sm" onclick="restartService('${esc(rocService)}')">Restart ROC</button>
+        </div>
       </div>
     `).join("")
-    : `<div class="card"><div class="muted">ROC receivers not configured yet.</div></div>`;
+    : `<div class="card"><div class="muted">ROC receivers not configured yet.</div></div>`);
 
   // System Health
   const cpu = data.cpu;
@@ -1486,10 +1944,18 @@ function render(data) {
   `).join("");
 
   const currentLog = logSources.find(s => s.id === activeLogTab);
+  renderLogBox(deepLogLines && deepLogLines.service === activeLogTab
+    ? deepLogLines.lines
+    : (currentLog ? currentLog.lines : []));
+}
+
+let deepLogLines = null;
+
+function renderLogBox(lines) {
   const logBox = document.getElementById("log-box");
   const wasAtBottom = Math.abs(logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight) < 30;
-  logBox.innerHTML = (currentLog && currentLog.lines.length)
-    ? currentLog.lines.map(line => {
+  logBox.innerHTML = (lines && lines.length)
+    ? lines.map(line => {
         let cls = "log-line";
         if (/pairing code/i.test(line)) cls += " pair";
         else if (/ERROR|CRITICAL|Traceback/i.test(line)) cls += " err";
@@ -1505,6 +1971,7 @@ function render(data) {
 
 function selectLogTab(id) {
   activeLogTab = id;
+  deepLogLines = null;
   if (latestData) render(latestData);
 }
 
@@ -1549,7 +2016,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
         if path in ("/", "/index.html"):
             body = HTML_PAGE.encode("utf-8")
             self.send_response(HTTPStatus.OK)
@@ -1561,41 +2029,144 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json(collect_full_status())
         elif path == "/api/roc/status":
             self.send_json(get_roc_status())
+        elif path == "/api/logs":
+            self.handle_logs(parsed.query)
         elif path == "/api/health":
             self.send_json({"ok": True, "version": APP_VERSION})
         else:
             self.send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
+    def handle_logs(self, query):
+        params = parse_qs(query or "")
+        service = (params.get("service") or [""])[0]
+        log_path = log_source_path(service)
+        if log_path is None:
+            choices = sorted(
+                [z["service"] for z in ZONES] + [s["service"] for s in AUX_SERVICES if s["log"]]
+            )
+            self.send_json(
+                {
+                    "ok": False,
+                    "error": f"Unknown or log-less service {service!r}; try one of {choices}",
+                },
+                status=HTTPStatus.BAD_REQUEST,
+            )
+            return
+        try:
+            tail = int((params.get("tail") or ["200"])[0])
+        except ValueError:
+            self.send_json({"ok": False, "error": "tail must be an integer"}, status=HTTPStatus.BAD_REQUEST)
+            return
+        tail = max(10, min(1000, tail))
+        lines = tail_lines(log_path, count=tail)
+        self.send_json({"ok": True, "service": service, "log_path": log_path, "lines": lines})
+
+    def read_json_body(self):
+        """Returns (payload, error). Never trusts the client's JSON."""
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None, "Content-Length must be an integer"
+        if length < 0 or length > 64 * 1024:
+            return None, "Body too large (64 KiB max)"
+        try:
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            return None, f"Invalid JSON: {exc}"
+        if not isinstance(payload, dict):
+            return None, "Body must be a JSON object"
+        return payload, None
+
     def do_POST(self):
+        try:
+            self.handle_post()
+        except Exception:
+            # Any unexpected failure must still answer the browser with JSON,
+            # not by dropping the connection mid-request.
+            logger.exception("Unhandled error for POST %s", self.path)
+            try:
+                self.send_json(
+                    {"ok": False, "message": "Internal dashboard error; see the log"},
+                    status=HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+            except Exception:
+                pass
+
+    def handle_post(self):
         path = urlparse(self.path).path
         if path.startswith("/api/action/restart/"):
             svc = path.split("/api/action/restart/", 1)[1]
             if svc not in ALLOWED_RESTARTS:
-                self.send_json({"ok": False, "message": f"Service '{svc}' is not allowed"}, status=HTTPStatus.BAD_REQUEST)
+                self.send_json(
+                    {"ok": False, "message": f"Service '{svc}' is not allowed"},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
                 return
-            with _ACTION_LOCK:
+            with service_lock(svc):
                 rc, out, err = run_cmd(["rc-service", svc, "restart"], timeout=20)
+            invalidate_status_cache()
             self.send_json({
                 "ok": rc == 0,
                 "message": f"Restarted {svc}" if rc == 0 else f"Failed to restart {svc}: {err or out}",
             }, status=HTTPStatus.OK if rc == 0 else HTTPStatus.INTERNAL_SERVER_ERROR)
         elif path == "/api/action/lbu-commit":
-            with _ACTION_LOCK:
-                rc, out, err = run_cmd(["lbu", "commit", "-d"], timeout=30)
+            with _LBU_LOCK:
+                rc, out, err = run_cmd(LBU_COMMAND, timeout=LBU_TIMEOUT)
+            invalidate_status_cache()
             self.send_json({
                 "ok": rc == 0,
                 "message": "LBU committed to SD card" if rc == 0 else f"LBU commit failed: {err or out}",
             }, status=HTTPStatus.OK if rc == 0 else HTTPStatus.INTERNAL_SERVER_ERROR)
-        elif path == "/api/roc/config":
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                raw = self.rfile.read(length) if length > 0 else b"{}"
-                payload = json.loads(raw.decode("utf-8"))
-            except Exception as exc:
-                self.send_json({"ok": False, "message": f"Invalid JSON: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+        elif path in ("/api/action/volume", "/api/action/mute"):
+            payload, err = self.read_json_body()
+            if err:
+                self.send_json({"ok": False, "message": err}, status=HTTPStatus.BAD_REQUEST)
                 return
-            with _ACTION_LOCK:
-                ok, msg, cfg = apply_roc_config(payload)
+            percent, muted = None, None
+            if path.endswith("volume"):
+                if payload.get("percent") is None:
+                    self.send_json({"ok": False, "message": "percent is required"},
+                                   status=HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    percent = int(payload["percent"])
+                except (TypeError, ValueError):
+                    self.send_json({"ok": False, "message": "percent must be an integer"},
+                                   status=HTTPStatus.BAD_REQUEST)
+                    return
+                if not 0 <= percent <= 100:
+                    self.send_json({"ok": False, "message": "percent must be 0-100"},
+                                   status=HTTPStatus.BAD_REQUEST)
+                    return
+            else:
+                if not isinstance(payload.get("muted"), bool):
+                    self.send_json({"ok": False, "message": "muted must be true or false"},
+                                   status=HTTPStatus.BAD_REQUEST)
+                    return
+                muted = payload["muted"]
+            zone_id = str(payload.get("zone") or "").lower().strip()
+            with _MIXER_LOCK:
+                ok, msg, state = set_zone_volume(zone_id, percent=percent, muted=muted)
+            if ok:
+                invalidate_status_cache()
+            self.send_json(
+                {"ok": ok, "message": msg, "mixer": state},
+                status=HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST,
+            )
+        elif path == "/api/roc/config":
+            payload, err = self.read_json_body()
+            if err:
+                self.send_json({"ok": False, "message": err}, status=HTTPStatus.BAD_REQUEST)
+                return
+            zone, latency_ms, fec_code, verr = validate_roc_payload(payload)
+            if verr:
+                self.send_json({"ok": False, "message": verr}, status=HTTPStatus.BAD_REQUEST)
+                return
+            with _ROC_LOCK:
+                ok, msg, cfg = apply_roc_config(zone, latency_ms, fec_code)
+            if ok:
+                invalidate_status_cache()
             self.send_json(
                 {"ok": ok, "message": msg, "zones": cfg},
                 status=HTTPStatus.OK if ok else HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -1605,6 +2176,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    logging.basicConfig(
+        level=os.environ.get("DASHBOARD_LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     port = int(os.environ.get("DASHBOARD_PORT", "80"))
     host = os.environ.get("DASHBOARD_HOST", "0.0.0.0")
     get_cpu_metrics()

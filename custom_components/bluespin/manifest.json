@@ -1,0 +1,13 @@
+{
+  "domain": "bluespin",
+  "name": "BlueSpin ROC",
+  "codeowners": ["@MattW2"],
+  "config_flow": true,
+  "documentation": "https://github.com/MattW2/bluespin",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/MattW2/bluespin/issues",
+  "requirements": [],
+  "version": "0.1.0",
+  "zeroconf": ["_bluespin._tcp.local."]
+}

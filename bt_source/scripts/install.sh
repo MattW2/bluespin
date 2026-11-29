@@ -175,18 +175,50 @@ BLUESPIN_TARGET_ZONE=kitchen
 BLUESPIN_LATENCY_PRESET=auto
 BLUESPIN_FEC_MODE=auto
 BLUESPIN_PAIRING_WINDOW_S=120
-BLUESPIN_OLED_ENABLED=false
+BLUESPIN_ALLOW_CONNECT=true
 BLUESPIN_DATA_DIR=/var/lib/bluespin
 EOF
 fi
 chmod 0600 "${ENV_DIR}/bluespin.env"
+
+echo "==> Publishing mDNS service for Home Assistant discovery..."
+# Values come from the deployed env file so the TXT records match what the API
+# reports. Avahi is already present on the Debian image; the service file is what
+# makes the Pi discoverable as a BlueSpin device.
+set -a
+# shellcheck disable=SC1091
+. "${ENV_DIR}/bluespin.env"
+set +a
+DEVICE_ID="${BLUESPIN_DEVICE_ID:-$(cat /etc/machine-id 2>/dev/null || true)}"
+if command -v avahi-daemon >/dev/null 2>&1 || [ -d /etc/avahi/services ]; then
+  mkdir -p /etc/avahi/services
+  cat >/etc/avahi/services/bluespin.service <<EOF
+<?xml version="1.0" standalone='no'?><!--*-nxml-*-->
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">%h BlueSpin</name>
+  <service>
+    <type>_bluespin._tcp</type>
+    <port>${BLUESPIN_WEB_PORT:-8080}</port>
+    <txt-record>id=${DEVICE_ID}</txt-record>
+    <txt-record>name=${BLUESPIN_NAME:-BlueSpin}</txt-record>
+    <txt-record>zone=${BLUESPIN_TARGET_ZONE:-kitchen}</txt-record>
+  </service>
+</service-group>
+EOF
+  chmod 0644 /etc/avahi/services/bluespin.service
+  systemctl enable avahi-daemon >/dev/null 2>&1 || true
+  systemctl restart avahi-daemon || true
+else
+  echo "    avahi-daemon not installed; skipping mDNS (HA manual setup still works)"
+fi
 
 echo "==> Configuring linger & PipeWire user services..."
 SERVICE_USER="${SUDO_USER:-admin}"
 if id "${SERVICE_USER}" >/dev/null 2>&1; then
   SERVICE_UID="$(id -u "${SERVICE_USER}")"
   loginctl enable-linger "${SERVICE_USER}" || true
-  usermod -aG bluetooth,audio "${SERVICE_USER}" 2>/dev/null || true
+  usermod -aG bluetooth,audio,systemd-journal "${SERVICE_USER}" 2>/dev/null || true
   systemctl start "user@${SERVICE_UID}.service" || true
   systemctl --user -M "${SERVICE_USER}@" daemon-reload || true
   systemctl --user -M "${SERVICE_USER}@" restart pipewire.service pipewire-pulse.service wireplumber.service || true
