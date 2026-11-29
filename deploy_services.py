@@ -189,7 +189,7 @@ def main():
       roc.latency-tuner.backend = "niq"
       roc.latency-tuner.profile = "responsive"
       roc.resampler.backend = "speexdec"
-      roc.resampler.profile = "low"
+      roc.resampler.profile = "medium"
       source.name = "roc_source.{zone_id}"
       source.props = {{
         node.name = "roc_source.{zone_id}"

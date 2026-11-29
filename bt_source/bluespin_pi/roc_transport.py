@@ -96,6 +96,7 @@ class RocTransportManager:
         self._watch_task: asyncio.Task[None] | None = None
         self._running = False
         self._apply_lock = asyncio.Lock()
+        self._default_set_for_id: int | None = None
 
     def _conf_path(self) -> Path:
         xdg_conf = os.environ.get("XDG_CONFIG_HOME")
@@ -266,8 +267,9 @@ class RocTransportManager:
 
         self.status.roc_sink_ready = roc_node_id is not None
 
-        if roc_node_id is not None and shutil.which("wpctl"):
+        if roc_node_id is not None and roc_node_id != self._default_set_for_id and shutil.which("wpctl"):
             await _run_cmd("wpctl", "set-default", str(roc_node_id))
+            self._default_set_for_id = roc_node_id
 
         if not bluez_nodes or roc_node_id is None:
             self.status.roc_linked = False
@@ -297,4 +299,4 @@ class RocTransportManager:
                 await self._reconcile_links()
             except Exception:
                 logger.debug("PipeWire ROC watch error", exc_info=True)
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(5.0)

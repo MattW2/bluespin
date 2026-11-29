@@ -35,7 +35,6 @@ class BlueSpinApp:
         self._running = True
         await self.roc.start()
         await self.bt.start()
-        await self.level_monitor.start()
         await self.web.start()
         self._ip_task = asyncio.create_task(self._refresh_ip_loop(), name="ip-refresh")
         logger.info(

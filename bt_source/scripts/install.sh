@@ -121,6 +121,19 @@ ExecStart=
 ExecStart=/usr/libexec/bluetooth/bluetoothd --noplugin=sap,midi
 EOF
 
+echo "==> Configuring PipeWire 1024-sample quantum for low-xrun A2DP -> ROC..."
+mkdir -p /etc/pipewire/pipewire.conf.d
+cat >/etc/pipewire/pipewire.conf.d/10-bluespin-quantum.conf <<'EOF'
+# Managed by BlueSpin ROC
+context.properties = {
+  default.clock.rate          = 48000
+  default.clock.allowed-rates = [ 48000 ]
+  default.clock.quantum       = 1024
+  default.clock.min-quantum   = 512
+  default.clock.max-quantum   = 2048
+}
+EOF
+
 echo "==> Configuring WirePlumber for headless Bluetooth A2DP Sink..."
 mkdir -p /etc/wireplumber/wireplumber.conf.d
 cat >/etc/wireplumber/wireplumber.conf.d/50-bluespin-bluez.conf <<'EOF'
@@ -176,8 +189,7 @@ if id "${SERVICE_USER}" >/dev/null 2>&1; then
   usermod -aG bluetooth,audio "${SERVICE_USER}" 2>/dev/null || true
   systemctl start "user@${SERVICE_UID}.service" || true
   systemctl --user -M "${SERVICE_USER}@" daemon-reload || true
-  systemctl --user -M "${SERVICE_USER}@" start pipewire.socket pipewire-pulse.socket pipewire.service pipewire-pulse.service || true
-  systemctl --user -M "${SERVICE_USER}@" restart wireplumber.service || true
+  systemctl --user -M "${SERVICE_USER}@" restart pipewire.service pipewire-pulse.service wireplumber.service || true
 else
   SERVICE_USER="root"
   SERVICE_UID="0"
