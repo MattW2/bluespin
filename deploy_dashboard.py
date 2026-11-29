@@ -107,7 +107,7 @@ start_pre() {
         run_ssh_command(client, "lbu add /etc/init.d/pi-dashboard")
         run_ssh_command(client, "lbu add /etc/conf.d/pi-dashboard")
         run_ssh_command(client, "[ -d /var/lib/beszel-agent ] && lbu add /var/lib/beszel-agent || true")
-        run_ssh_command(client, "lbu commit -d")
+        run_ssh_command(client, "TMPDIR=/dev/shm lbu commit -d")
 
         # 7. Verify service and API
         print("\n7. Verifying pi-dashboard status and HTTP response...")

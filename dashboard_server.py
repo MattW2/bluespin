@@ -42,14 +42,26 @@ ZONES = [
 ]
 
 AUX_SERVICES = [
+    {"service": "pipewire-system", "label": "PipeWire Audio Mixer", "log": "/var/log/pipewire-system.log"},
+    {"service": "wireplumber-system", "label": "WirePlumber Policy Manager", "log": "/var/log/wireplumber-system.log"},
+    {"service": "roc-receivers", "label": "ROC Network Audio Receivers", "log": "/var/log/roc-receivers.log"},
     {"service": "monitor-usb-dac", "label": "USB DAC Hotplug Monitor", "log": "/var/log/monitor-usb-dac.log"},
     {"service": "beszel-agent", "label": "Beszel Monitoring Agent", "log": "/var/log/beszel-agent.log"},
     {"service": "sshd", "label": "OpenSSH Server", "log": None},
     {"service": "ntpd", "label": "NTP Time Sync", "log": None},
+    {"service": "avahi-daemon", "label": "Avahi mDNS (.local)", "log": None},
     {"service": "pi-dashboard", "label": "Pi Status Dashboard", "log": "/var/log/pi-dashboard.log"},
 ]
 
-ALLOWED_RESTARTS = {"sendspin.boss", "sendspin.usb", "monitor-usb-dac", "beszel-agent"}
+ALLOWED_RESTARTS = {
+    "sendspin.boss",
+    "sendspin.usb",
+    "pipewire-system",
+    "wireplumber-system",
+    "roc-receivers",
+    "monitor-usb-dac",
+    "beszel-agent",
+}
 
 LBU_WATCH_PATHS = [
     "/etc/sendspin/boss/identity-daemon.json",
@@ -60,10 +72,17 @@ LBU_WATCH_PATHS = [
     "/etc/conf.d/sendspin.usb",
     "/etc/conf.d/beszel-agent",
     "/etc/conf.d/pi-dashboard",
+    "/etc/asound.conf",
+    "/etc/roc-receivers.json",
+    "/etc/pipewire/roc-receivers.conf",
+    "/etc/init.d/pipewire-system",
+    "/etc/init.d/wireplumber-system",
+    "/etc/init.d/roc-receivers",
     "/etc/init.d/sendspin",
     "/etc/init.d/monitor-usb-dac",
     "/etc/init.d/beszel-agent",
     "/etc/init.d/pi-dashboard",
+    "/usr/bin/configure-roc-receivers",
     "/usr/bin/monitor-usb-dac",
     "/usr/bin/pi-dashboard",
     "/var/lib/beszel-agent/fingerprint",
@@ -675,6 +694,50 @@ def get_aux_services_status(procs):
     return out
 
 
+def get_roc_status():
+    cfg_raw = read_text("/etc/roc-receivers.json")
+    zones = {}
+    if cfg_raw:
+        try:
+            zones = json.loads(cfg_raw)
+        except json.JSONDecodeError:
+            zones = {}
+    return {
+        "service_status": get_service_status_fast("roc-receivers"),
+        "zones": zones,
+    }
+
+
+def apply_roc_config(payload):
+    cfg_path = "/etc/roc-receivers.json"
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = {}
+
+    target_zone = str(payload.get("zone") or "").lower().strip()
+    targets = [target_zone] if target_zone in ("kitchen", "deck") else ["kitchen", "deck"]
+    for z in targets:
+        if z not in cfg or not isinstance(cfg[z], dict):
+            continue
+        if "latency_ms" in payload and payload["latency_ms"] is not None:
+            cfg[z]["latency_ms"] = max(10, min(500, int(payload["latency_ms"])))
+        if "fec_code" in payload and payload["fec_code"] in ("disable", "rs8m", "ldpc"):
+            cfg[z]["fec_code"] = payload["fec_code"]
+
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+
+    rc1, out1, err1 = run_cmd(["/usr/bin/configure-roc-receivers"], timeout=5)
+    if rc1 != 0:
+        return False, f"configure-roc-receivers failed: {err1 or out1}", cfg
+    rc2, out2, err2 = run_cmd(["rc-service", "roc-receivers", "restart"], timeout=15)
+    if rc2 != 0:
+        return False, f"roc-receivers restart failed: {err2 or out2}", cfg
+    return True, "Updated ROC receiver config", cfg
+
+
 def collect_full_status():
     procs = scan_processes()
     return {
@@ -685,6 +748,7 @@ def collect_full_status():
         "storage": get_storage_metrics(),
         "network": get_network_metrics(),
         "zones": get_zones_status(procs),
+        "roc": get_roc_status(),
         "services": get_aux_services_status(procs),
         "alsa_cards": list(get_alsa_cards().values()),
     }
@@ -1033,6 +1097,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="section-title"><span>Sendspin Audio Zones</span></div>
   <div class="zones-grid" id="zones-grid"></div>
 
+  <div class="section-title"><span>Bluetooth / ROC Network Receivers (PipeWire Mixer)</span></div>
+  <div class="zones-grid" id="roc-grid"></div>
+
   <div class="section-title"><span>Raspberry Pi Health</span></div>
   <div class="health-grid" id="health-grid"></div>
 
@@ -1312,6 +1379,27 @@ function render(data) {
     `;
   }).join("");
 
+  // ROC Receivers
+  const roc = data.roc || { service_status: "unknown", zones: {} };
+  const rocEntries = Object.entries(roc.zones || {});
+  document.getElementById("roc-grid").innerHTML = rocEntries.length
+    ? rocEntries.map(([zid, zc]) => `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">ROC Receiver: ${esc(zid.toUpperCase())}</h2>
+            <div class="card-sub">UDP ${esc(zc.source_port)} / ${esc(zc.repair_port)} / ${esc(zc.control_port)} &rarr; ${esc(zc.target_node)}</div>
+          </div>
+          ${statusPill(roc.service_status)}
+        </div>
+        <div class="kv-grid">
+          <div><div class="kv-label">Target Latency</div><div class="kv-val">${esc(zc.latency_ms)} ms</div></div>
+          <div><div class="kv-label">FEC Mode</div><div class="kv-val mono">${esc(zc.fec_code)}</div></div>
+        </div>
+      </div>
+    `).join("")
+    : `<div class="card"><div class="muted">ROC receivers not configured yet.</div></div>`;
+
   // System Health
   const cpu = data.cpu;
   const th = data.thermal;
@@ -1471,6 +1559,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif path == "/api/status":
             self.send_json(collect_full_status())
+        elif path == "/api/roc/status":
+            self.send_json(get_roc_status())
         elif path == "/api/health":
             self.send_json({"ok": True, "version": APP_VERSION})
         else:
@@ -1496,6 +1586,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "ok": rc == 0,
                 "message": "LBU committed to SD card" if rc == 0 else f"LBU commit failed: {err or out}",
             }, status=HTTPStatus.OK if rc == 0 else HTTPStatus.INTERNAL_SERVER_ERROR)
+        elif path == "/api/roc/config":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                payload = json.loads(raw.decode("utf-8"))
+            except Exception as exc:
+                self.send_json({"ok": False, "message": f"Invalid JSON: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            with _ACTION_LOCK:
+                ok, msg, cfg = apply_roc_config(payload)
+            self.send_json(
+                {"ok": ok, "message": msg, "zones": cfg},
+                status=HTTPStatus.OK if ok else HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
         else:
             self.send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 

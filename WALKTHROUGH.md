@@ -304,3 +304,29 @@ If numpy or headers were compiled manually, remove the heavy build dependencies:
 apk del build-base python3-dev
 lbu commit -d
 ```
+
+
+---
+
+## 📡 Low-Latency Bluetooth → PipeWire ROC Architecture (Dual-Pi)
+
+To support remote Bluetooth Classic A2DP sources (phones, tablets, Google Nest Hub / Google Home) playing mixed with Sendspin out of either zone on `rack-media-player-pi` (`192.168.1.17`):
+
+### 1. Receiver Pi (`192.168.1.17`, Diskless Alpine 3.24)
+* **PipeWire Mixer (`pipewire-system`, `wireplumber-system`):** Runs headless at `48000 Hz` (`quantum = 256`) using `XDG_RUNTIME_DIR=/run/pipewire`.
+* **Sendspin ALSA Virtual PCMs (`/etc/asound.conf`):**
+  * `sendspin.boss` outputs to `zone_kitchen` (`alsa_output.boss` → `hw:CARD=BossDAC,DEV=0`).
+  * `sendspin.usb` outputs to `zone_deck` (`alsa_output.usb` → `hw:CARD=A,DEV=0`, dynamically managed via `/etc/pipewire/pipewire.conf.d/20-usb-dac.conf` by `monitor-usb-dac`).
+* **ROC Network Receivers (`roc-receivers`):**
+  * **Kitchen Media:** UDP `10001` (source), `10002` (repair), `10003` (control) → `alsa_output.boss`.
+  * **Deck Media:** UDP `10011` (source), `10012` (repair), `10013` (control) → `alsa_output.usb`.
+* **Dashboard API:** `GET /api/roc/status` and `POST /api/roc/config` on `http://192.168.1.17` allow the Source Pi to synchronize `sess.latency.msec` and `fec.code` (`disable` on wired Ethernet, `rs8m` on Wi-Fi) without restarting PipeWire or Sendspin.
+
+### 2. Source Pi (`rasp-03.local` / `192.168.1.187`, Debian 13 Trixie 64-bit)
+* **Codebase:** `bt_source/` (deployed via `.venv\Scripts\python.exe -u deploy_bt_source.py`).
+* **BlueZ + WirePlumber:** `Class = 0x200414` (Loudspeaker), `NoInputNoOutput` ("Just Works" SSP) gated by an on-demand 120s pairing window, SBC-XQ + AVRCP hardware volume.
+* **PipeWire ROC Sink:** `bluespin.service` runs `pipewire -c ~/.config/pipewire/roc-sink.conf` (`libpipewire-module-roc-sink`), auto-links `bluez_input.*` nodes to `roc_sink`, and defaults to **Kitchen Media** (`192.168.1.17:10001`).
+* **Web UI:** `http://rasp-03.local:8080/` (pairing controls, live status, zone switching, latency/FEC presets).
+
+### 3. Home Assistant Integration
+* Copy [ha/bluespin_roc_package.yaml](ha/bluespin_roc_package.yaml) to `/config/packages/bluespin_roc.yaml` (ensure `packages: !include_dir_named packages` is enabled in `configuration.yaml`) and add [ha/dashboard_card.yaml](ha/dashboard_card.yaml) to your dashboard for one-tap pairing, device management, zone selection, and live status.

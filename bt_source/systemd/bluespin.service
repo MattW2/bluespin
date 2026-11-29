@@ -1,0 +1,23 @@
+[Unit]
+Description=BlueSpin ROC (Bluetooth A2DP Sink to PipeWire ROC Network Source)
+After=network-online.target bluetooth.target sound.target user@__SERVICE_UID__.service
+Wants=network-online.target bluetooth.target user@__SERVICE_UID__.service
+
+[Service]
+Type=simple
+User=__SERVICE_USER__
+Environment=XDG_RUNTIME_DIR=/run/user/__SERVICE_UID__
+Environment=PULSE_SERVER=unix:/run/user/__SERVICE_UID__/pulse/native
+EnvironmentFile=-/etc/bluespin/bluespin.env
+ExecStart=/opt/bluespin/venv/bin/python -m bluespin_pi
+Restart=always
+RestartSec=3
+TimeoutStopSec=5
+StandardOutput=journal
+StandardError=journal
+
+# Real-time friendly scheduling without starving the system
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

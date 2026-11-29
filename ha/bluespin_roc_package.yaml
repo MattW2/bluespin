@@ -1,0 +1,187 @@
+# Home Assistant Package for BlueSpin ROC Source Pi (rasp-03.local / 192.168.1.187)
+# Place in /config/packages/bluespin_roc.yaml and ensure configuration.yaml includes:
+#   homeassistant:
+#     packages: !include_dir_named packages
+
+rest:
+  - resource: "http://192.168.1.187:8080/api/status"
+    scan_interval: 5
+    timeout: 4
+    sensor:
+      - name: "BlueSpin ROC Status"
+        unique_id: bluespin_roc_status
+        value_template: >-
+          {% if value_json.bt_streaming %}
+            Streaming
+          {% elif value_json.bt_connected %}
+            Connected (Idle)
+          {% elif value_json.bt_pairing_open %}
+            Pairing ({{ value_json.bt_pairing_remaining_s }}s)
+          {% else %}
+            Waiting
+          {% endif %}
+        json_attributes:
+          - friendly_name
+          - ip_address
+          - net_interface
+          - net_is_wifi
+          - bt_connected
+          - bt_streaming
+          - bt_pairing_open
+          - bt_pairing_remaining_s
+          - bt_device_name
+          - bt_device_mac
+          - bt_codec
+          - bt_volume_pct
+          - bt_paired_count
+          - roc_target_zone
+          - roc_target_zone_label
+          - roc_receiver_host
+          - roc_source_port
+          - roc_effective_latency_ms
+          - roc_fec_code
+          - roc_sink_ready
+          - roc_linked
+          - roc_receiver_synced
+          - roc_last_error
+
+rest_command:
+  bluespin_roc_start_pairing:
+    url: "http://192.168.1.187:8080/api/bt/pair/start"
+    method: POST
+    content_type: "application/json"
+    payload: '{"duration_s": 120}'
+  bluespin_roc_stop_pairing:
+    url: "http://192.168.1.187:8080/api/bt/pair/stop"
+    method: POST
+    content_type: "application/json"
+    payload: "{}"
+  bluespin_roc_disconnect:
+    url: "http://192.168.1.187:8080/api/bt/disconnect"
+    method: POST
+    content_type: "application/json"
+    payload: "{}"
+  bluespin_roc_reconnect:
+    url: "http://192.168.1.187:8080/api/bt/reconnect"
+    method: POST
+    content_type: "application/json"
+    payload: "{}"
+  bluespin_roc_forget_all:
+    url: "http://192.168.1.187:8080/api/bt/forget"
+    method: POST
+    content_type: "application/json"
+    payload: "{}"
+  bluespin_roc_set_zone:
+    url: "http://192.168.1.187:8080/api/roc/settings"
+    method: POST
+    content_type: "application/json"
+    payload: '{"target_zone": "{{ zone }}"}'
+
+template:
+  - binary_sensor:
+      - name: "BlueSpin ROC Pairing Active"
+        unique_id: bluespin_roc_pairing_active
+        icon: mdi:bluetooth-connect
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'bt_pairing_open') | bool(false) }}"
+        attributes:
+          remaining_s: "{{ state_attr('sensor.bluespin_roc_status', 'bt_pairing_remaining_s') | int(0) }}"
+
+      - name: "BlueSpin ROC Connected"
+        unique_id: bluespin_roc_connected
+        device_class: connectivity
+        icon: mdi:bluetooth-audio
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'bt_connected') | bool(false) }}"
+        attributes:
+          device_name: "{{ state_attr('sensor.bluespin_roc_status', 'bt_device_name') }}"
+          device_mac: "{{ state_attr('sensor.bluespin_roc_status', 'bt_device_mac') }}"
+
+      - name: "BlueSpin ROC Streaming"
+        unique_id: bluespin_roc_streaming
+        device_class: sound
+        icon: mdi:cast-audio
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'bt_streaming') | bool(false) }}"
+
+  - sensor:
+      - name: "BlueSpin ROC Connected Device"
+        unique_id: bluespin_roc_connected_device
+        icon: mdi:cellphone-sound
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'bt_device_name') or 'None' }}"
+
+      - name: "BlueSpin ROC Target Zone"
+        unique_id: bluespin_roc_target_zone
+        icon: mdi:speaker-multiple
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'roc_target_zone_label') or 'Kitchen Media' }}"
+
+  - button:
+      - name: "BlueSpin ROC Start Pairing"
+        unique_id: bluespin_roc_start_pairing_btn
+        icon: mdi:bluetooth-connect
+        press:
+          - action: rest_command.bluespin_roc_start_pairing
+          - delay:
+              milliseconds: 250
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+
+      - name: "BlueSpin ROC Stop Pairing"
+        unique_id: bluespin_roc_stop_pairing_btn
+        icon: mdi:bluetooth-off
+        press:
+          - action: rest_command.bluespin_roc_stop_pairing
+          - delay:
+              milliseconds: 250
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+
+      - name: "BlueSpin ROC Disconnect"
+        unique_id: bluespin_roc_disconnect_btn
+        icon: mdi:lan-disconnect
+        press:
+          - action: rest_command.bluespin_roc_disconnect
+          - delay:
+              milliseconds: 250
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+
+      - name: "BlueSpin ROC Reconnect Last"
+        unique_id: bluespin_roc_reconnect_btn
+        icon: mdi:bluetooth-transfer
+        press:
+          - action: rest_command.bluespin_roc_reconnect
+          - delay:
+              milliseconds: 500
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+
+      - name: "BlueSpin ROC Forget All"
+        unique_id: bluespin_roc_forget_all_btn
+        icon: mdi:delete-sweep
+        press:
+          - action: rest_command.bluespin_roc_forget_all
+          - delay:
+              milliseconds: 250
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status
+
+  - select:
+      - name: "BlueSpin ROC Output Zone"
+        unique_id: bluespin_roc_output_zone
+        icon: mdi:speaker-multiple
+        options:
+          - "Kitchen Media"
+          - "Deck Media"
+        state: "{{ state_attr('sensor.bluespin_roc_status', 'roc_target_zone_label') or 'Kitchen Media' }}"
+        select_option:
+          - action: rest_command.bluespin_roc_set_zone
+            data:
+              zone: "{{ 'kitchen' if option == 'Kitchen Media' else 'deck' }}"
+          - delay:
+              milliseconds: 400
+          - action: homeassistant.update_entity
+            target:
+              entity_id: sensor.bluespin_roc_status

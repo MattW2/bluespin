@@ -1,7 +1,12 @@
 secrets.json
 .env
+bt_source/deploy/secrets.env
 __pycache__/
 *.pyc
 *.log
 .venv/
 node_modules/
+*.egg-info/
+dist/
+build/
+.pytest_cache/

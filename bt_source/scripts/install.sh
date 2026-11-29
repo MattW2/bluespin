@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Idempotent Raspberry Pi OS (Bookworm / Trixie) setup script for BlueSpin ROC Source.
+# Run as root (sudo bash scripts/install.sh).
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+INSTALL_DIR="/opt/bluespin"
+DATA_DIR="/var/lib/bluespin"
+ENV_DIR="/etc/bluespin"
+
+echo "==> Installing system dependencies..."
+apt-get update
+apt-get install -y --no-install-recommends \
+  bluez \
+  pipewire \
+  pipewire-audio \
+  pipewire-pulse \
+  pipewire-bin \
+  libpipewire-0.3-modules \
+  wireplumber \
+  libspa-0.2-bluetooth \
+  libroc0.4 \
+  python3 \
+  python3-venv
+
+echo "==> Disabling Wi-Fi power saving for low-jitter UDP audio..."
+if [ -d /etc/NetworkManager/conf.d ]; then
+  cat >/etc/NetworkManager/conf.d/99-wifi-powersave-off.conf <<'EOF'
+[connection]
+wifi.powersave = 2
+EOF
+fi
+if command -v iw >/dev/null 2>&1; then
+  iw dev wlan0 set power_save off >/dev/null 2>&1 || true
+elif [ -x /usr/sbin/iw ]; then
+  /usr/sbin/iw dev wlan0 set power_save off >/dev/null 2>&1 || true
+fi
+
+echo "==> Disabling onboard UART Bluetooth if USB Bluetooth adapter is present..."
+if lsusb | grep -qiE "bluetooth|2357:0604|0a12:0001|0bda:"; then
+  for cfg in /boot/firmware/config.txt /boot/config.txt; do
+    if [ -f "${cfg}" ] && ! grep -q "^dtoverlay=disable-bt" "${cfg}"; then
+      echo "dtoverlay=disable-bt" >> "${cfg}"
+    fi
+  done
+  systemctl disable --now hciuart.service >/dev/null 2>&1 || true
+fi
+
+echo "==> Unblocking Bluetooth RFKILL if set..."
+rfkill unblock bluetooth || true
+
+echo "==> Configuring /etc/bluetooth/main.conf for A2DP Sink + Just Works SSP..."
+mkdir -p /etc/bluetooth
+rm -f /etc/bluetooth/bluespin-override.conf
+
+python3 - <<'PYEOF'
+from pathlib import Path
+import re
+
+conf_path = Path("/etc/bluetooth/main.conf")
+text = conf_path.read_text(encoding="utf-8") if conf_path.exists() else "[General]\n"
+lines = text.splitlines()
+
+desired = {
+    "Class": "0x200414",
+    "ControllerMode": "bredr",
+    "DiscoverableTimeout": "0",
+    "PairableTimeout": "0",
+    "JustWorksRepairing": "always",
+}
+
+out = []
+in_general = False
+seen = set()
+
+def flush_missing():
+    for k, v in desired.items():
+        if k not in seen:
+            out.append(f"{k} = {v}")
+            seen.add(k)
+
+for line in lines:
+    stripped = line.strip()
+    if stripped.startswith("[") and stripped.endswith("]"):
+        if in_general:
+            flush_missing()
+        in_general = stripped.lower() == "[general]"
+        out.append(line)
+        continue
+
+    if in_general:
+        matched = False
+        for k, v in desired.items():
+            if re.match(rf"^#?\s*{k}\s*=", stripped):
+                if k not in seen:
+                    out.append(f"{k} = {v}")
+                    seen.add(k)
+                matched = True
+                break
+        if matched:
+            continue
+
+    out.append(line)
+
+if in_general:
+    flush_missing()
+elif not any(l.strip().lower() == "[general]" for l in out):
+    out.append("[General]")
+    flush_missing()
+
+conf_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+PYEOF
+
+echo "==> Disabling unused BlueZ sap/midi plugins..."
+mkdir -p /etc/systemd/system/bluetooth.service.d
+cat >/etc/systemd/system/bluetooth.service.d/override.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/libexec/bluetooth/bluetoothd --noplugin=sap,midi
+EOF
+
+echo "==> Configuring WirePlumber for headless Bluetooth A2DP Sink..."
+mkdir -p /etc/wireplumber/wireplumber.conf.d
+cat >/etc/wireplumber/wireplumber.conf.d/50-bluespin-bluez.conf <<'EOF'
+# Managed by BlueSpin ROC
+wireplumber.profiles = {
+  main = {
+    monitor.bluez.seat-monitoring = disabled
+  }
+}
+
+monitor.bluez.properties = {
+  bluez5.roles = [ a2dp_sink ]
+  bluez5.enable-sbc-xq = true
+  bluez5.enable-msbc = false
+  bluez5.enable-hw-volume = true
+}
+EOF
+
+echo "==> Installing BlueSpin ROC into ${INSTALL_DIR}..."
+mkdir -p "${INSTALL_DIR}" "${DATA_DIR}" "${ENV_DIR}"
+rm -rf "${INSTALL_DIR}/app"
+mkdir -p "${INSTALL_DIR}/app"
+cp -r "${ROOT_DIR}/bluespin_pi" "${ROOT_DIR}/scripts" "${ROOT_DIR}/systemd" "${INSTALL_DIR}/app/"
+cp "${ROOT_DIR}/pyproject.toml" "${INSTALL_DIR}/app/"
+
+if [ ! -d "${INSTALL_DIR}/venv" ]; then
+  python3 -m venv "${INSTALL_DIR}/venv"
+fi
+"${INSTALL_DIR}/venv/bin/pip" install --upgrade pip
+"${INSTALL_DIR}/venv/bin/pip" install --no-cache-dir "${INSTALL_DIR}/app"
+
+if [ ! -f "${ENV_DIR}/bluespin.env" ]; then
+  cat >"${ENV_DIR}/bluespin.env" <<'EOF'
+BLUESPIN_NAME=BlueSpin Kitchen
+BLUESPIN_WEB_PORT=8080
+BLUESPIN_RECEIVER_HOST=192.168.1.17
+BLUESPIN_RECEIVER_WEB_PORT=80
+BLUESPIN_TARGET_ZONE=kitchen
+BLUESPIN_LATENCY_PRESET=auto
+BLUESPIN_FEC_MODE=auto
+BLUESPIN_PAIRING_WINDOW_S=120
+BLUESPIN_OLED_ENABLED=false
+BLUESPIN_DATA_DIR=/var/lib/bluespin
+EOF
+fi
+chmod 0600 "${ENV_DIR}/bluespin.env"
+
+echo "==> Configuring linger & PipeWire user services..."
+SERVICE_USER="${SUDO_USER:-admin}"
+if id "${SERVICE_USER}" >/dev/null 2>&1; then
+  SERVICE_UID="$(id -u "${SERVICE_USER}")"
+  loginctl enable-linger "${SERVICE_USER}" || true
+  usermod -aG bluetooth,audio "${SERVICE_USER}" 2>/dev/null || true
+  systemctl start "user@${SERVICE_UID}.service" || true
+  systemctl --user -M "${SERVICE_USER}@" daemon-reload || true
+  systemctl --user -M "${SERVICE_USER}@" start pipewire.socket pipewire-pulse.socket pipewire.service pipewire-pulse.service || true
+  systemctl --user -M "${SERVICE_USER}@" restart wireplumber.service || true
+else
+  SERVICE_USER="root"
+  SERVICE_UID="0"
+fi
+chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}"
+
+echo "==> Installing and starting bluespin.service..."
+sed -e "s|__SERVICE_USER__|${SERVICE_USER}|g" -e "s|__SERVICE_UID__|${SERVICE_UID}|g" \
+  "${ROOT_DIR}/systemd/bluespin.service" >/etc/systemd/system/bluespin.service
+systemctl daemon-reload
+systemctl enable bluetooth bluespin
+systemctl restart bluetooth
+systemctl restart bluespin
+
+echo "==> Done! Check status with: systemctl status bluespin"

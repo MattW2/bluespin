@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bluespin-pi"
+version = "0.2.0"
+description = "Low-latency Bluetooth A2DP Sink to PipeWire ROC network audio source for Raspberry Pi"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.11.0",
+    "numpy>=1.26.0",
+    "dbus-fast>=2.24.0; platform_system == 'Linux'",
+]
+
+[project.optional-dependencies]
+oled = [
+    "Pillow>=11.0.0",
+    "luma.oled>=3.13.0; platform_system == 'Linux'",
+    "smbus2>=0.5.0; platform_system == 'Linux'",
+]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+bluespin-pi = "bluespin_pi.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["bluespin_pi*"]

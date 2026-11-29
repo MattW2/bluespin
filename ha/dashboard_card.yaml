@@ -1,0 +1,23 @@
+# Lovelace Dashboard Card for BlueSpin ROC Bluetooth Receiver
+type: entities
+title: BlueSpin Bluetooth Receiver
+show_header_toggle: false
+entities:
+  - entity: sensor.bluespin_roc_status
+    name: Status
+  - entity: sensor.bluespin_roc_connected_device
+    name: Connected Device
+  - entity: binary_sensor.bluespin_roc_pairing_active
+    name: Pairing Window Open
+  - entity: binary_sensor.bluespin_roc_streaming
+    name: Audio Streaming
+  - entity: select.bluespin_roc_output_zone
+    name: Target Audio Zone
+  - entity: button.bluespin_roc_start_pairing
+    name: Start Pairing (120s)
+  - entity: button.bluespin_roc_stop_pairing
+    name: Stop Pairing
+  - entity: button.bluespin_roc_reconnect_last
+    name: Reconnect Last Device
+  - entity: button.bluespin_roc_disconnect
+    name: Disconnect Device
