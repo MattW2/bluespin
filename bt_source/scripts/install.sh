@@ -183,12 +183,15 @@ chmod 0600 "${ENV_DIR}/bluespin.env"
 
 echo "==> Publishing mDNS service for Home Assistant discovery..."
 # Values come from the deployed env file so the TXT records match what the API
-# reports. Avahi is already present on the Debian image; the service file is what
-# makes the Pi discoverable as a BlueSpin device.
-set -a
-# shellcheck disable=SC1091
-. "${ENV_DIR}/bluespin.env"
-set +a
+# reports. Do NOT `source` it: values may contain spaces (BLUESPIN_NAME) and it
+# is not a shell script.
+env_value() {
+  sed -n "s/^$1=//p" "${ENV_DIR}/bluespin.env" 2>/dev/null | tail -n 1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"
+}
+BLUESPIN_NAME="$(env_value BLUESPIN_NAME)"
+BLUESPIN_WEB_PORT="$(env_value BLUESPIN_WEB_PORT)"
+BLUESPIN_TARGET_ZONE="$(env_value BLUESPIN_TARGET_ZONE)"
+BLUESPIN_DEVICE_ID="$(env_value BLUESPIN_DEVICE_ID)"
 DEVICE_ID="${BLUESPIN_DEVICE_ID:-$(cat /etc/machine-id 2>/dev/null || true)}"
 if command -v avahi-daemon >/dev/null 2>&1 || [ -d /etc/avahi/services ]; then
   mkdir -p /etc/avahi/services
