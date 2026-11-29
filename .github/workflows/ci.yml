@@ -23,7 +23,7 @@ jobs:
       - name: Compile the Home Assistant integration
         run: python -m compileall -q custom_components
       - name: Tests
-        run: python -m pytest
+        run: python -m pytest tests
 
   source-package:
     name: BlueSpin source package
