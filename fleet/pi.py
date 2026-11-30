@@ -1,7 +1,7 @@
-"""Shared SSH/session helpers for the Raspberry Pi fleet scripts.
+"""Shared SSH/session helpers for the Raspberry Pi fleet.
 
-Every root-level script (deploy_*.py, doctor.py) uses this module instead of
-carrying its own paramiko boilerplate. It provides:
+Every command under ``fleet`` uses this module instead of carrying its own
+paramiko boilerplate. It provides:
 
 * one credential loader covering both secret files (secrets.json for the
   receiver Pi, bt_source/deploy/secrets.env for the source Pi),
@@ -32,7 +32,7 @@ except ImportError as exc:  # pragma: no cover - depends on the local venv
     print("Error: paramiko not installed. Run inside the project virtual environment.")
     raise SystemExit(1) from exc
 
-ROOT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = Path(__file__).resolve().parent.parent
 SECRETS_JSON = ROOT_DIR / "secrets.json"
 SOURCE_ENV = ROOT_DIR / "bt_source" / "deploy" / "secrets.env"
 KNOWN_HOSTS = ROOT_DIR / "known_hosts"

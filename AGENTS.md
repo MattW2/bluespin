@@ -14,10 +14,10 @@ One repository, four deployables:
 
 | Deployable | Runs on | Entry point | Purpose |
 | --- | --- | --- | --- |
-| Receiver stack | Alpine Pi 3B (diskless, RAM) | `deploy_services.py` (bootstrap), `deploy_dashboard.py` | Two Sendspin zones behind PipeWire, plus ROC network receivers and a status/control dashboard |
-| Source stack | Debian 13 Pi (`rasp-03`) | `deploy_bt_source.py` | Bluetooth A2DP sink → PipeWire → ROC sender, with its own web UI |
+| Receiver stack | Alpine Pi 3B (diskless, RAM) | `fleet deploy receiver` (bootstrap), `fleet deploy dashboard` | Two Sendspin zones behind PipeWire, plus ROC network receivers and a status/control dashboard |
+| Source stack | Debian 13 Pi (`rasp-03`) | `fleet deploy source` | Bluetooth A2DP sink → PipeWire → ROC sender, with its own web UI |
 | Home Assistant integration | Home Assistant | `custom_components/bluespin/` | HACS integration + `custom:bluespin-card` for every source Pi |
-| Host tooling | Windows/Linux workstation | `pi_common.py`, `doctor.py`, `deploy_*.py` | SSH, provisioning, diagnostics shared by all of the above |
+| Host tooling | Windows/Linux workstation | `fleet/` (`python -m fleet`) | SSH, provisioning, diagnostics shared by all of the above |
 
 BlueSpin is the umbrella name: the source package is `bluespin_pi`, the HA
 domain is `bluespin`, the product name is **BlueSpin ROC**.
@@ -55,7 +55,7 @@ Other fixed values:
   into the packaged ROC tools and must not be offered.
 
 Changing a zone/port means changing **all** of: `dashboard_server.py`,
-`deploy_services.py`, `bt_source/bluespin_pi/config.py`,
+`fleet/deploy/receiver.py`, `bt_source/bluespin_pi/config.py`,
 `bt_source/scripts/install.sh`, `bt_source/deploy/secrets.env.example`, and the
 HA docs. A `zones.toml` single source of truth is planned (see §12).
 
@@ -64,12 +64,14 @@ HA docs. A `zones.toml` single source of truth is planned (see §12).
 | Path | What belongs here | Change here when… |
 | --- | --- | --- |
 | `dashboard_server.py` | Receiver HTTP server, status collection, ROC config writes, embedded UI | Adding receiver metrics, endpoints, dashboard controls |
-| `deploy_services.py` | From-scratch receiver provisioning: packages, ALSA/PipeWire/WirePlumber, `roc-receivers`, multiplexed Sendspin, USB monitor, LBU | Changing what the receiver runs at boot |
-| `deploy_dashboard.py` | Dashboard deployment with syntax gate, health check, rollback, log cap | Changing dashboard deployment only |
-| `deploy_beszel.py` | Beszel agent install/config on the receiver | Monitoring changes |
-| `deploy_bt_source.py` | Source deployment: upload `bt_source/`, write env, run `install.sh` | Source provisioning |
-| `doctor.py` | Read-only diagnostics and guarded maintenance (`status`, `source-status`, `logs`, `lbu`, `audio`, `roc`, `ports`, `clean`, `restart`, `commit`, …) | Adding diagnostics; prefer extending this over new one-off scripts |
-| `pi_common.py` | Shared SSH/SFTP, secrets, host-key pinning, timeouts, dry-run | All host tooling changes |
+| `fleet/` | Host-side package: SSH/secrets, diagnostics, provisioning drivers | All host tooling changes |
+| `fleet/deploy/receiver.py` | From-scratch receiver provisioning: packages, ALSA/PipeWire/WirePlumber, `roc-receivers`, multiplexed Sendspin, USB monitor, LBU | Changing what the receiver runs at boot |
+| `fleet/deploy/dashboard.py` | Dashboard deployment with syntax gate, health check, rollback, log cap | Changing dashboard deployment only |
+| `fleet/deploy/beszel.py` | Beszel agent install/config on the receiver | Monitoring changes |
+| `fleet/deploy/source.py` | Source deployment: upload `bt_source/`, write env, run `install.sh` | Source provisioning |
+| `fleet/doctor.py` | Read-only diagnostics and guarded maintenance (`status`, `source-status`, `logs`, `lbu`, `audio`, `roc`, `ports`, `clean`, `restart`, `commit`, …) | Adding diagnostics; prefer extending this over new one-off scripts |
+| `fleet/pi.py` | Shared SSH/SFTP, secrets, host-key pinning, timeouts, dry-run | All host tooling changes |
+| `doctor.py`, `deploy_*.py` | Thin compatibility wrappers around `fleet` | Keep working until the CLI is routine |
 | `bt_source/bluespin_pi/` | Source runtime (`app`, `config`, `bluetooth_manager`, `roc_transport`, `level_monitor`, `web_ui`, `templates/`) | Source behaviour |
 | `bt_source/scripts/install.sh` | BlueZ/PipeWire/systemd/Avahi setup on the source Pi | Source OS-level setup |
 | `bt_source/systemd/bluespin.service` | Source systemd unit (`/opt/bluespin/venv/bin/python -m bluespin_pi`) | Source service definition |
@@ -100,15 +102,19 @@ python -m venv .venv
 # Source package (separate pytest config)
 cd bt_source; ..\.venv\Scripts\python.exe -m pytest; ..\.venv\Scripts\python.exe -m ruff check .
 
-# Deploy
-.venv\Scripts\python.exe -u deploy_bt_source.py --dry-run   # then --yes
-.venv\Scripts\python.exe -u deploy_dashboard.py --check-only # then --yes
-.venv\Scripts\python.exe -u deploy_services.py               # new SD card only
-.venv\Scripts\python.exe -u deploy_beszel.py --yes
+# Deploy (canonical)
+.venv\Scripts\python.exe -u -m fleet deploy source --dry-run    # then --yes
+.venv\Scripts\python.exe -u -m fleet deploy dashboard --check-only
+.venv\Scripts\python.exe -u -m fleet deploy receiver            # new SD card only
+.venv\Scripts\python.exe -u -m fleet deploy beszel --yes
 
 # Diagnose
+.venv\Scripts\python.exe -m fleet doctor status
+.venv\Scripts\python.exe -m fleet doctor source-status
+
+# Compatibility wrappers (still supported)
+.venv\Scripts\python.exe -u deploy_bt_source.py --dry-run
 .venv\Scripts\python.exe doctor.py status
-.venv\Scripts\python.exe doctor.py source-status
 ```
 
 CI (`.github/workflows/ci.yml`) runs ruff, `py_compile`/`compileall`, and both
@@ -122,7 +128,7 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 - Source: `bt_source/deploy/secrets.env` → `PI_HOST`, `PI_PORT`, `PI_USER`,
   `PI_PASSWORD`/`PI_SSH_KEY`, plus `BLUESPIN_*`.
 - Both are gitignored. Never commit, print, log, or put a password on a command
-  line (`ps` leaks it). `pi_common.py` feeds `sudo -S` over stdin for this reason.
+  line (`ps` leaks it). `fleet/pi.py` feeds `sudo -S` over stdin for this reason.
 - Host keys are pinned TOFU in `known_hosts`; do not reintroduce
   `AutoAddPolicy`.
 - Only `BLUESPIN_*` keys are shipped to the source Pi.
@@ -172,7 +178,7 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   internet; do not add auth without an explicit decision.
 - Do not hardcode new IPs in the HA integration; use discovery, the configured
   entry host, or mDNS. The YAML package's hardcoded IPs are historical.
-- All remote mutations go through `pi_common.py`: host-key pinning, timeouts,
+- All remote mutations go through `fleet/pi.py`: host-key pinning, timeouts,
   exit-code checks, `--dry-run` support, LF normalization.
 
 ### Repository hygiene
@@ -189,8 +195,8 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 
 1. **Read the relevant code and current docs.** If a doc claim looks wrong,
    verify against code before propagating it.
-2. **Make the smallest coherent change.** Prefer extending `doctor.py` or
-   `pi_common.py` over a new one-off script.
+2. **Make the smallest coherent change.** Prefer extending `fleet/doctor.py`
+   or `fleet/pi.py` over a new one-off script.
 3. **Run both test suites and ruff** (see §5).
 4. **Deploy with a dry run first**, then `--yes`; use `--check-only` where the
    driver supports it. Watch exit codes — the shared layer makes them fatal.
@@ -251,14 +257,21 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 
 ## 12. Planned restructure
 
-A multi-phase restructure is proposed in
-[`docs/RESTRUCTURE_PLAN.md`](docs/RESTRUCTURE_PLAN.md). When it lands, expect:
+A multi-phase restructure is tracked in
+[`docs/RESTRUCTURE_PLAN.md`](docs/RESTRUCTURE_PLAN.md).
 
-- `receiver/` (dashboard, templates, real `system/` config tree),
+**Landed so far (Phase 1):** host tooling moved into `fleet/` with a
+`python -m fleet` CLI; root `doctor.py` and `deploy_*.py` are compatibility
+wrappers; `fleet/deploy/beszel.py` now uses the shared SSH layer (host-key pinning,
+0600 config, `TMPDIR=/dev/shm lbu commit`).
+
+Still planned:
+
+- `receiver/` (dashboard + extracted `templates/` and `system/` config tree),
 - `source/` (renamed from `bt_source/`),
-- `fleet/` (host-side package + `python -m fleet` CLI; thin root wrappers),
+- `zones.toml` as the single zone/port matrix,
 - `tests/{receiver,source,fleet,integration}/`,
-- `docs/` for long-form documentation, and `AGENTS.md` at the root.
+- `docs/` for long-form documentation.
 
 Until then, use the paths in §4. Update this file in the same change that moves
 code.

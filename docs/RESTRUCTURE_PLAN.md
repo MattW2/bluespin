@@ -1,10 +1,11 @@
 # Restructure Plan — BlueSpin / Raspberry Pi Sendspin
 
-**Status:** proposed, not started (docs-only phase in progress)
+**Status:** Phase 1 landed (`fleet/`); Phases 2-6 pending
 **Created:** 2026-11-29
-**Decisions already made:** sibling top-level directories; host CLI as a package
-with thin root wrappers; rename `bt_source/` → `source/`; delete `GEMINI.md` in
-favour of `AGENTS.md`.
+**Decisions:** adopt **BlueSpin** as the umbrella name; sibling top-level
+directories; host CLI as a package with thin root wrappers; rename `bt_source/`
+→ `source/`; delete `GEMINI.md` in favour of `AGENTS.md`; archive the deprecated
+HA YAML package under `docs/archive/`.
 
 ## 1. Why restructure
 
@@ -171,17 +172,20 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
 - Confirm `git status` clean and note the starting commit.
 - **Acceptance:** baseline recorded in the phase commit message.
 
-### Phase 1 — Extract `fleet/`
+### Phase 1 — Extract `fleet/` — **landed**
 
-- `git mv pi_common.py fleet/pi.py`, `git mv doctor.py fleet/doctor.py`,
-  `git mv deploy_*.py fleet/deploy/`.
-- Add `fleet/__init__.py`, `fleet/__main__.py` with `doctor` and
-  `deploy {receiver,dashboard,source,beszel}` subcommands.
-- Replace root scripts with thin wrappers that call `fleet` entry points.
-- Update imports, `SOURCE_ENV`/`ROOT_DIR` path calculations, tests, and CI.
-- **Acceptance:** `python -m fleet doctor status` and
-  `python -m fleet deploy source --dry-run` work; old commands still work;
-  both suites pass.
+- [x] `git mv pi_common.py fleet/pi.py`, `git mv doctor.py fleet/doctor.py`,
+      `git mv deploy_*.py fleet/deploy/`.
+- [x] Add `fleet/__init__.py`, `fleet/__main__.py` with `doctor` and
+      `deploy {receiver,dashboard,source,beszel}` subcommands.
+- [x] Replace root scripts with thin wrappers that call `fleet` entry points.
+- [x] Update imports, `ROOT_DIR` path calculations, ruff config, and CI.
+- [x] Rewrite the Beszel driver on `fleet.pi` (host-key pinning, 0600 config,
+      exit-code checks, `TMPDIR=/dev/shm lbu commit`).
+- **Acceptance:** `python -m fleet --help` and the wrappers' `--help` work;
+  root pytest (65 tests) and ruff pass. Live `doctor`/`deploy --dry-run` checks
+  remain for the next hardware session because they need the secrets file and
+  SSH access.
 
 ### Phase 2 — Receiver files and template
 
@@ -283,12 +287,20 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
 
 ## 9. Open items
 
-1. **Naming:** approve `BlueSpin` (recommended) or choose another umbrella name
-   before Phase 5.
-2. **Root wrappers:** keep permanently as aliases or remove after one cycle?
-3. **Deprecated HA YAML package:** archive (recommended) or delete outright?
+1. **Naming:** resolved — `BlueSpin`.
+2. **Root wrappers:** kept as supported aliases for now; revisit after one full
+   deploy cycle on the new CLI.
+3. **Deprecated HA YAML package:** resolved — archive under `docs/archive/`.
 4. **Dashboard template delivery:** separate file under
    `/usr/share/pi-dashboard/` (recommended) versus generating a single-file
    script at deploy time.
 5. **`zones.toml` scope:** receiver + source only, or also generate the HA
    documentation zone list and the source's `secrets.env.example` defaults?
+
+## 10. Execution log
+
+| Date | Change |
+| --- | --- |
+| 2026-11-29 | Added `assets/icon.png` + `assets/bluespin-icon.png`; README header; commit `88ffc1f`. |
+| 2026-11-29 | Wrote `AGENTS.md`, refreshed `README.md`, added this plan, removed `GEMINI.md`; commit `44d0cd3`. |
+| 2026-11-29 | Phase 1: `fleet/` package + `python -m fleet` CLI, root wrappers, modernised Beszel driver, CI/ruff updates. |

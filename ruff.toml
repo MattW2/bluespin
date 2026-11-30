@@ -1,5 +1,5 @@
-# Lint rules for the root-level host-side scripts (dashboard_server.py, the
-# deploy/doctor drivers). bt_source keeps its own copy in bt_source/pyproject.toml.
+# Lint rules for the receiver dashboard and host-side fleet tooling.
+# bt_source keeps its own copy in bt_source/pyproject.toml.
 line-length = 120
 target-version = "py311"
 extend-exclude = [".venv", "build", "dist"]
@@ -11,6 +11,7 @@ ignore = ["RET504", "SIM105", "SIM117", "SIM115"]
 [lint.per-file-ignores]
 # Throwaway one-liners in the deploy drivers print long shell commands.
 "deploy_*.py" = ["E501"]
+"fleet/deploy/*.py" = ["E501"]
 "tests/*" = ["E501"]
 # dashboard_server.py is a single-file server with the whole dashboard as one
 # embedded HTML/CSS/JS string; its markup lines are not wrappable.

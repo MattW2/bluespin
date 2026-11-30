@@ -2,16 +2,18 @@
   <img src="assets/icon.png" alt="BlueSpin logo" width="128" height="128">
 </p>
 
-# Raspberry Pi Sendspin
+# BlueSpin
 
-**BlueSpin** turns Raspberry Pis into a multi-room audio bridge: a diskless
-Alpine receiver with two independent Sendspin zones, and a Debian Bluetooth
-source that forwards any phone or tablet into those zones over ROC.
+**BlueSpin** (formerly Raspberry Pi Sendspin) turns Raspberry Pis into a
+multi-room audio bridge: a diskless Alpine receiver with two independent
+Sendspin zones, and a Debian Bluetooth source that forwards any phone or tablet
+into those zones over ROC.
 
-> **Repository restructuring in progress.** The layout below is the current
-> `main`. `docs/RESTRUCTURE_PLAN.md` describes the planned move to
-> `receiver/`, `source/` and `fleet/`; `AGENTS.md` is the canonical guide for
-> contributors and agents in the meantime.
+> **Repository restructuring in progress.** Phase 1 has landed: host tooling
+> now lives in `fleet/` behind a `python -m fleet` CLI, with the old
+> `doctor.py` / `deploy_*.py` commands kept as wrappers. The remaining moves to
+> `receiver/` and `source/` are described in `docs/RESTRUCTURE_PLAN.md`;
+> `AGENTS.md` is the canonical guide for contributors and agents.
 
 ## Roles
 
@@ -20,7 +22,7 @@ source that forwards any phone or tablet into those zones over ROC.
 | **Receiver** | Pi 3B, diskless Alpine Linux, Allo Boss DAC (kitchen) + Apple USB-C DAC (deck) | `sendspin` daemons behind PipeWire, served by `roc-receivers` | Two independent Music Assistant zones: `zone_kitchen` (:8927) and `zone_deck` (:8928) |
 | **Source** | Pi (`rasp-03`, Debian 13) + USB Bluetooth adapter | `bt_source/` (BlueSpin ROC) | Bluetooth A2DP sink → PipeWire → ROC sender, so any phone/tablet can feed the receiver |
 | **Home Assistant** | Home Assistant + HACS | `custom_components/bluespin/` | One config entry and `custom:bluespin-card` per source Pi |
-| **Host tooling** | Windows/Linux workstation | `deploy_*.py`, `doctor.py`, `pi_common.py` | SSH provisioning, diagnostics and fleet maintenance |
+| **Host tooling** | Windows/Linux workstation | `fleet/` (`python -m fleet`) | SSH provisioning, diagnostics and fleet maintenance |
 
 ```
 phone ──A2DP──> source Pi (BlueSpin) ──ROC/UDP──> receiver Pi
@@ -49,20 +51,21 @@ Secrets live outside git:
   `bt_source/deploy/secrets.env.example`; `PI_HOST`, `PI_USER`,
   `PI_PASSWORD`/`PI_SSH_KEY` plus `BLUESPIN_*`.
 
-Common commands:
+Common commands (canonical `fleet` CLI):
 
 ```powershell
-.venv\Scripts\python.exe doctor.py status                # receiver overview
-.venv\Scripts\python.exe doctor.py source-status         # source overview
-.venv\Scripts\python.exe deploy_bt_source.py --yes       # deploy the Bluetooth source
-.venv\Scripts\python.exe deploy_dashboard.py --yes       # deploy the receiver dashboard
+.venv\Scripts\python.exe -m fleet doctor status           # receiver overview
+.venv\Scripts\python.exe -m fleet doctor source-status    # source overview
+.venv\Scripts\python.exe -m fleet deploy source --yes     # deploy the Bluetooth source
+.venv\Scripts\python.exe -m fleet deploy dashboard --yes  # deploy the receiver dashboard
 ```
 
-`deploy_services.py` is the from-scratch receiver bootstrap (packages,
-PipeWire, sendspin, ROC, LBU rules) and is only needed on a new SD card.
-Day-to-day changes go through the two small drivers above, both of which support
-`--dry-run` and `--check-only`. Add `-u` when running long deploys so output
-streams.
+`python -m fleet deploy receiver` is the from-scratch receiver bootstrap
+(packages, PipeWire, sendspin, ROC, LBU rules) and is only needed on a new SD
+card. Day-to-day changes go through the source/dashboard drivers, both of which
+support `--dry-run` and `--check-only`. Add `-u` when running long deploys so
+output streams. The old `doctor.py` and `deploy_*.py` commands remain as thin
+compatibility wrappers.
 
 ## Receiver
 
@@ -106,14 +109,14 @@ installed alongside the integration.
 | Path | Role |
 | --- | --- |
 | `dashboard_server.py` | Receiver dashboard + REST API (`/api/status`, `/api/logs`, `/api/roc/config`, `/api/action/*`) on port 80 |
-| `deploy_services.py` | From-scratch receiver provisioning (`sendspin`, PipeWire, ROC, USB monitor, LBU) |
-| `deploy_dashboard.py` | Receiver dashboard deployment with syntax gate, health check and rollback |
-| `deploy_beszel.py` | Beszel agent installation and configuration |
+| `fleet/` | Host-side package: SSH/secrets (`pi.py`), diagnostics (`doctor.py`), provisioning (`deploy/*`) |
+| `fleet/deploy/receiver.py` | From-scratch receiver provisioning (`sendspin`, PipeWire, ROC, USB monitor, LBU) |
+| `fleet/deploy/dashboard.py` | Receiver dashboard deployment with syntax gate, health check and rollback |
+| `fleet/deploy/beszel.py` | Beszel agent installation and configuration |
+| `fleet/deploy/source.py` | Source Pi deployment driver |
 | `custom_components/bluespin/` | Home Assistant integration (HACS custom repository) + Lovelace card |
 | `bt_source/` | BlueSpin ROC source package (`bluespin_pi`), web UI, systemd unit, installer, tests and `pyproject.toml` |
-| `pi_common.py` | Shared SSH/SFTP layer: host-key pinning, exit-code checks, timeouts, LF normalization, dry-run |
-| `doctor.py` | Diagnostics/maintenance CLI (status, logs, lbu, audio, roc, ports, swap, restart, commit) |
-| `deploy_bt_source.py` | Source Pi deployment driver |
+| `doctor.py`, `deploy_*.py` | Compatibility wrappers around `fleet` (old commands still work) |
 | `ha/` | Home Assistant user guide; deprecated YAML package retained for history |
 | `tests/` | Receiver dashboard, host tooling and HA API tests |
 | `AGENTS.md` | Canonical contributor/agent guide: constraints, repo map, workflow |
