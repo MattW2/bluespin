@@ -1,6 +1,6 @@
 """Make the repo root importable for the receiver-side tests.
 
-`bt_source` has its own pyproject/pytest config and is tested separately with
+`source` has its own pyproject/pytest config and is tested separately with
 `pytest` run from inside that directory, so this file stays out of its way.
 """
 

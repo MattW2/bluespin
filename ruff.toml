@@ -1,5 +1,5 @@
 # Lint rules for the receiver dashboard and host-side fleet tooling.
-# bt_source keeps its own copy in bt_source/pyproject.toml.
+# source keeps its own copy in source/pyproject.toml.
 line-length = 120
 target-version = "py311"
 extend-exclude = [".venv", "build", "dist"]

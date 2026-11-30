@@ -1,0 +1,50 @@
+# Single source of truth for the receiver zones and their matching ROC streams.
+#
+# Consumed by fleet/zones.py. `fleet deploy receiver` renders
+# /etc/conf.d/sendspin.* and /etc/pi-dashboard-zones.json from this file;
+# `fleet deploy source` publishes the same zones as BLUESPIN_ZONE_PRESETS.
+# Tests fail if receiver defaults, source defaults or docs drift from this file.
+
+[[zone]]
+id = "kitchen"                 # ROC key and source target_zone
+receiver_id = "boss"           # dashboard id / service suffix
+label = "Kitchen Media"
+sendspin_name = "Kitchen Media Pi"
+service = "sendspin.boss"
+port = 8927
+settings_dir = "/etc/sendspin/boss"
+audio_device = "zone_kitchen"
+alsa_card = 0
+mixer = "Digital"
+hardware_label = "Allo Boss DAC (I2S)"
+target_node = "alsa_output.boss"
+manufacturer = "Matt W"
+
+[zone.roc]
+source_port = 10001
+repair_port = 10002
+control_port = 10003
+latency_ms = 100
+fec = "rs8m"
+
+[[zone]]
+id = "deck"                    # ROC key and source target_zone
+receiver_id = "usb"            # dashboard id / service suffix
+label = "Deck Media"
+sendspin_name = "Deck Media Pi"
+service = "sendspin.usb"
+port = 8928
+settings_dir = "/etc/sendspin/usb"
+audio_device = "zone_deck"
+alsa_card = 1
+mixer = "Headphone"
+hardware_label = "Apple USB-C 3.5mm DAC"
+target_node = "alsa_output.usb"
+manufacturer = "Matt W"
+
+[zone.roc]
+source_port = 10011
+repair_port = 10012
+control_port = 10013
+latency_ms = 100
+fec = "rs8m"

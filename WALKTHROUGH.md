@@ -319,6 +319,9 @@ lbu commit -d
 
 ## 📡 Low-Latency Bluetooth → PipeWire ROC Architecture (Dual-Pi)
 
+> [!NOTE]
+> Zone names, services, Sendspin ports and ROC ports are defined in [`zones.toml`](zones.toml). The concrete values repeated below document the current install; change `zones.toml` and redeploy rather than editing them by hand.
+
 To support remote Bluetooth Classic A2DP sources (phones, tablets, Google Nest Hub / Google Home) playing mixed with Sendspin out of either zone on `rack-media-player-pi` (`192.168.1.17`):
 
 ### 1. Receiver Pi (`192.168.1.17`, Diskless Alpine 3.24)
@@ -332,7 +335,7 @@ To support remote Bluetooth Classic A2DP sources (phones, tablets, Google Nest H
 * **Dashboard API:** `GET /api/roc/status` and `POST /api/roc/config` on `http://192.168.1.17` let the Source Pi synchronize `latency_ms` and `fec_code` (`disable` on wired Ethernet, `rs8m` on Wi-Fi). A change rewrites `/etc/roc-receivers.json`, regenerates `/etc/pipewire/roc-receivers.conf` and restarts `roc-receivers` (both zones drop audio for ~1 s); PipeWire and the Sendspin daemons are left alone. An identical request is a no-op and restarts nothing.
 
 ### 2. Source Pi (`rasp-03.local` / `192.168.1.187`, Debian 13 Trixie 64-bit)
-* **Codebase:** `bt_source/` (deployed via `.venv\Scripts\python.exe -u deploy_bt_source.py`).
+* **Codebase:** `source/` (deployed via `.venv\Scripts\python.exe -u -m fleet deploy source`).
 * **BlueZ + WirePlumber:** `Class = 0x200414` (Loudspeaker), `NoInputNoOutput` ("Just Works" SSP) gated by an on-demand 120s pairing window, SBC-XQ + AVRCP hardware volume.
 * **PipeWire ROC Sink:** `bluespin.service` runs `pipewire -c ~/.config/pipewire/roc-sink.conf` (`libpipewire-module-roc-sink`), auto-links `bluez_input.*` nodes to `roc_sink`, and defaults to **Kitchen Media** (`192.168.1.17:10001`).
 * **Web UI:** `http://rasp-03.local:8080/` (pairing controls, live status, zone switching, latency/FEC presets).

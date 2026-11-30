@@ -4,7 +4,7 @@ Every command under ``fleet`` uses this module instead of carrying its own
 paramiko boilerplate. It provides:
 
 * one credential loader covering both secret files (secrets.json for the
-  receiver Pi, bt_source/deploy/secrets.env for the source Pi),
+  receiver Pi, source/deploy/secrets.env for the source Pi),
 * TOFU host-key pinning (known_hosts file) instead of AutoAddPolicy,
 * command execution with a timeout, captured exit status, and optional
   fail-fast,
@@ -34,7 +34,7 @@ except ImportError as exc:  # pragma: no cover - depends on the local venv
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SECRETS_JSON = ROOT_DIR / "secrets.json"
-SOURCE_ENV = ROOT_DIR / "bt_source" / "deploy" / "secrets.env"
+SOURCE_ENV = ROOT_DIR / "source" / "deploy" / "secrets.env"
 KNOWN_HOSTS = ROOT_DIR / "known_hosts"
 
 DEFAULT_COMMAND_TIMEOUT = 300.0
@@ -104,7 +104,7 @@ def source_config(env_path: Path = SOURCE_ENV) -> dict[str, Any]:
     env = load_env_file(env_path)
     if not env:
         raise PiError(
-            f"Missing {env_path}. Copy bt_source/deploy/secrets.env.example to secrets.env."
+            f"Missing {env_path}. Copy source/deploy/secrets.env.example to secrets.env."
         )
     host = os.environ.get("BLUESPIN_PI_HOST") or env.get("PI_HOST")
     if not host:

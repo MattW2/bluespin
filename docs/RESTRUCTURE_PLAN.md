@@ -1,6 +1,6 @@
 # Restructure Plan — BlueSpin / Raspberry Pi Sendspin
 
-**Status:** Phase 1 landed (`fleet/`); Phases 2-6 pending
+**Status:** Phases 1-4 landed; Phases 5-6 pending
 **Created:** 2026-11-29
 **Decisions:** adopt **BlueSpin** as the umbrella name; sibling top-level
 directories; host CLI as a package with thin root wrappers; rename `bt_source/`
@@ -206,30 +206,37 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
   ruff pass. `deploy dashboard --check-only` and the live ROC/audio smoke test
   remain for the next hardware session.
 
-### Phase 3 — Rename `bt_source/` → `source/`
+### Phase 3 — Rename `bt_source/` → `source/` — **landed**
 
-- `git mv bt_source source`.
-- Update `fleet/pi.py` (`SOURCE_ENV`), `fleet/deploy/source.py`, CI
-  `working-directory`, `pytest.ini` paths, `.gitattributes` if needed.
-- Update `source/README.md`, root README, AGENTS, WALKTHROUGH, and the HA docs.
-- Keep `/opt/bluespin`, `/etc/bluespin`, `bluespin_pi`, and `bluespin-pi`
-  unchanged.
-- **Acceptance:** source tests and ruff pass from `source/`;
-  `deploy_bt_source.py --check-only` (wrapper) passes; a real deploy is a no-op
-  on the Pi.
+- [x] Move the package, tests, deploy wrappers, scripts, systemd unit and
+      README with `git mv`.
+- [x] Update `fleet/pi.py` (`SOURCE_ENV`), `fleet/deploy/source.py`, CI
+      `working-directory`, `pytest.ini`, `.gitignore`, docs and HA references.
+- [x] Keep `/opt/bluespin`, `/etc/bluespin`, `bluespin_pi`, `bluespin-pi` and
+      the root `deploy_bt_source.py` wrapper name unchanged.
+- **Acceptance:** root pytest (87 tests) and ruff pass; `cd source && pytest`
+      passes. A live `--check-only` deploy remains for the next hardware
+      session.
 
-### Phase 4 — One zone matrix
+### Phase 4 — One zone matrix — **landed**
 
-- Add `zones.toml`: zone id, label, ALSA card/device, Sendspin port/id/name,
-  ROC source/repair/control ports, default latency/FEC.
-- `fleet/zones.py` loads and validates it (unique ids, non-overlapping ports,
-  valid ranges).
-- Render the receiver's zone table and source defaults from it; keep built-in
-  fallbacks for a standalone source install.
-- Add a consistency test comparing `zones.toml` with
-  `bluespin_pi.config` defaults and `receiver` defaults.
-- **Acceptance:** changing a port in one file updates both deploy paths; the
-  consistency test fails if a copy drifts.
+- [x] Add `zones.toml` with zone ids, receiver ids, labels, services, ALSA
+      cards, Sendspin ports, settings dirs, ROC ports and ROC defaults.
+- [x] `fleet/zones.py` loads and validates it (unique ids/services/ports, port
+      ranges, valid FEC).
+- [x] Receiver deploy renders `/etc/conf.d/sendspin.*` and
+      `/etc/pi-dashboard-zones.json`; the dashboard loads that file with a
+      built-in fallback.
+- [x] Source deploy publishes `BLUESPIN_ZONE_PRESETS`; `bluespin_pi.config`
+      parses it and falls back to the built-in presets.
+- [x] Consistency tests compare `zones.toml` with the dashboard fallback, source
+      presets, `configure-roc-receivers` defaults and the rendered Sendspin
+      configs.
+- **Note:** `/etc/roc-receivers.json` remains runtime state. A deploy does not
+  overwrite tuned latency/FEC; only the defaults generated on a fresh install
+  come from `zones.toml`.
+- **Acceptance:** changing a port in `zones.toml` reaches both deploy paths;
+  87 tests and ruff pass.
 
 ### Phase 5 — Documentation
 
@@ -298,8 +305,9 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
 4. **Dashboard template delivery:** resolved — the dashboard reads
    `/usr/share/pi-dashboard/dashboard.html`, with a repo-relative fallback for
    tests and local runs.
-5. **`zones.toml` scope:** receiver + source only, or also generate the HA
-   documentation zone list and the source's `secrets.env.example` defaults?
+5. **`zones.toml` scope:** resolved for receiver config, the dashboard payload,
+   source presets and the consistency tests. HA still reads the live zone list
+   from the source API, so it needs no generated file.
 
 ## 10. Execution log
 
@@ -309,3 +317,5 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
 | 2026-11-29 | Wrote `AGENTS.md`, refreshed `README.md`, added this plan, removed `GEMINI.md`; commit `44d0cd3`. |
 | 2026-11-29 | Phase 1: `fleet/` package + `python -m fleet` CLI, root wrappers, modernised Beszel driver, CI/ruff updates. |
 | 2026-11-29 | Phase 2: `receiver/` dashboard + template, `receiver/system/` payload tree, file-upload deployers, receiver payload tests. |
+| 2026-11-29 | Phase 3: `bt_source/` renamed to `source/`; paths, CI, pytest, secrets and docs updated. |
+| 2026-11-29 | Phase 4: `zones.toml` + `fleet/zones.py`; receiver config/dashboard and source presets rendered; consistency tests added. |

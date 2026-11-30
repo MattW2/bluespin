@@ -1,3 +1,0 @@
-SENDSPIN_NAME="Deck Media Pi"
-SENDSPIN_MANUFACTURER="Matt W"
-SENDSPIN_ARGS="--audio-device zone_deck --port 8928 --settings-dir /etc/sendspin/usb"

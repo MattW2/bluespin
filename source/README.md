@@ -13,11 +13,12 @@ phone ──A2DP──> bluez_input ──PipeWire link──> roc_sink ──RO
 From the repository root:
 
 ```powershell
-.venv\Scripts\python.exe deploy_bt_source.py --yes
+.venv\Scripts\python.exe -m fleet deploy source --yes
 ```
 
-`deploy/deploy.sh` is a thin wrapper around that driver. Connection settings come
-from `deploy/secrets.env` (copy `deploy/secrets.env.example`):
+`deploy_bt_source.py` and `deploy/deploy.sh` remain as wrappers around that
+driver. Connection settings come from `deploy/secrets.env` (copy
+`deploy/secrets.env.example`):
 
 | Key | Meaning |
 | --- | --- |
@@ -33,7 +34,8 @@ from `deploy/secrets.env` (copy `deploy/secrets.env.example`):
 | `BLUESPIN_WEB_PORT` | `8080` | Dashboard port |
 | `BLUESPIN_RECEIVER_HOST` | `192.168.1.17` | Receiver Pi; also used to pick the uplink |
 | `BLUESPIN_RECEIVER_WEB_PORT` | `80` | Receiver dashboard API port |
-| `BLUESPIN_TARGET_ZONE` | `kitchen` | `kitchen` (10001-10003) or `deck` (10011-10013) |
+| `BLUESPIN_TARGET_ZONE` | `kitchen` | Zone id from `zones.toml` (`kitchen` or `deck`) |
+| `BLUESPIN_ZONE_PRESETS` | generated | JSON map of zone ids to ROC ports, written by `fleet deploy source` |
 | `BLUESPIN_LATENCY_PRESET` | `auto` | `auto` (100 ms Wi-Fi / 20 ms wired), `low` (20), `balanced` (40), `wifi` (80) |
 | `BLUESPIN_FEC_MODE` | `auto` | `auto` (`rs8m` Wi-Fi / `disable` wired), `disable`, `rs8m` |
 | `BLUESPIN_PAIRING_WINDOW_S` | `120` | Pairing window length, 5-3600 |

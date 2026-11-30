@@ -12,12 +12,14 @@ Sendspin init script). Nothing is generated as a shell heredoc.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shlex
 import sys
 from pathlib import Path
 
 from .. import pi as pc
+from ..zones import Zone, ZoneError, dashboard_payload, load_zones, roc_defaults
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 SYSTEM_DIR = ROOT_DIR / "receiver" / "system"
@@ -40,13 +42,13 @@ SYSTEM_FILES: tuple[tuple[str, str, int], ...] = (
     ("init.d/wireplumber-system", "/etc/init.d/wireplumber-system", 0o755),
     ("init.d/roc-receivers", "/etc/init.d/roc-receivers", 0o755),
     ("init.d/sendspin", "/etc/init.d/sendspin", 0o755),
-    ("conf.d/sendspin.boss", "/etc/conf.d/sendspin.boss", 0o644),
-    ("conf.d/sendspin.usb", "/etc/conf.d/sendspin.usb", 0o644),
     ("usr/bin/monitor-usb-dac", "/usr/bin/monitor-usb-dac", 0o755),
     ("init.d/monitor-usb-dac", "/etc/init.d/monitor-usb-dac", 0o755),
 )
 
 SENDSPIN_PATH_TOKEN = "@@SENDSPIN_PATH@@"
+SENDSPIN_CONF_TEMPLATE = "conf.d/sendspin.conf.template"
+DASHBOARD_ZONES_PATH = "/etc/pi-dashboard-zones.json"
 _SAFE_REMOTE_PATH = re.compile(r"^/[A-Za-z0-9_./+-]+$")
 
 
@@ -77,6 +79,88 @@ def upload_system_files(client, sendspin_path: str) -> None:
             mode=mode,
             label=remote_path,
         )
+
+
+def render_sendspin_conf(zone: Zone) -> str:
+    template = read_system_file(SENDSPIN_CONF_TEMPLATE)
+    return render_system_file(
+        template,
+        {
+            "ZONE_NAME": zone.sendspin_name,
+            "ZONE_MANUFACTURER": zone.manufacturer,
+            "ZONE_AUDIO_DEVICE": zone.audio_device,
+            "ZONE_PORT": str(zone.port),
+            "ZONE_SETTINGS_DIR": zone.settings_dir,
+        },
+    )
+
+
+def upload_zone_configs(client, zones: list[Zone]) -> None:
+    for zone in zones:
+        pc.upload_text(
+            client,
+            render_sendspin_conf(zone),
+            f"/etc/conf.d/{zone.service}",
+            label=f"/etc/conf.d/{zone.service}",
+        )
+    pc.upload_text(
+        client,
+        json.dumps(dashboard_payload(zones), indent=2) + "\n",
+        DASHBOARD_ZONES_PATH,
+        label=DASHBOARD_ZONES_PATH,
+    )
+
+
+def merge_roc_config(existing: dict, zones: list[Zone]) -> dict:
+    """Update zone ports/nodes from zones.toml, preserving runtime tuning."""
+    merged = dict(existing)
+    for zone_id, defaults in roc_defaults(zones).items():
+        current = merged.get(zone_id)
+        if isinstance(current, dict):
+            updated = dict(current)
+            for key in ("source_port", "repair_port", "control_port", "target_node"):
+                updated[key] = defaults[key]
+            merged[zone_id] = updated
+        else:
+            merged[zone_id] = defaults
+    return merged
+
+
+def sync_roc_config(client, zones: list[Zone]) -> None:
+    """Keep /etc/roc-receivers.json ports in sync without losing tuned latency/FEC."""
+    _, raw, _ = pc.run(
+        client,
+        "cat /etc/roc-receivers.json 2>/dev/null",
+        label="read /etc/roc-receivers.json",
+        check=False,
+        mutating=False,
+    )
+    if not raw.strip():
+        existing: dict = {}
+    else:
+        try:
+            existing = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            print(
+                f"WARN: /etc/roc-receivers.json is invalid ({exc}); leaving it alone",
+                file=sys.stderr,
+            )
+            return
+        if not isinstance(existing, dict):
+            print(
+                "WARN: /etc/roc-receivers.json is not an object; leaving it alone",
+                file=sys.stderr,
+            )
+            return
+    merged = merge_roc_config(existing, zones)
+    if merged == existing:
+        return
+    pc.upload_text(
+        client,
+        json.dumps(merged, indent=2) + "\n",
+        "/etc/roc-receivers.json",
+        label="/etc/roc-receivers.json",
+    )
 
 
 def find_sendspin_path(client) -> str:
@@ -122,7 +206,7 @@ def fix_hosts_file(client) -> None:
     pc.upload_text(client, updated, "/etc/hosts", label="add hostname to /etc/hosts")
 
 
-def lbu_track(client, sendspin_path: str) -> None:
+def lbu_track(client, sendspin_path: str, zones: list[Zone]) -> None:
     paths = [
         sendspin_path,
         "/etc/init.d/pipewire-system",
@@ -139,7 +223,10 @@ def lbu_track(client, sendspin_path: str) -> None:
         "/etc/roc-receivers.json",
         "/etc/pipewire",
         "/etc/wireplumber",
+        DASHBOARD_ZONES_PATH,
     ]
+    paths.extend(f"/etc/conf.d/{zone.service}" for zone in zones)
+    paths.extend(zone.settings_dir for zone in zones)
     for path in paths:
         pc.run(client, f"lbu add {shlex.quote(path)}", label=f"lbu add {path}")
 
@@ -180,14 +267,18 @@ def report(client) -> None:
 
 
 def deploy(client) -> None:
+    zones = load_zones()
     install_packages(client)
     sendspin_path = find_sendspin_path(client)
     print(f"Sendspin path: {sendspin_path}")
 
     upload_system_files(client, sendspin_path)
+    upload_zone_configs(client, zones)
+    sync_roc_config(client, zones)
     pc.run(client, "rm -f /etc/pipewire/usb-sink.conf", label="drop legacy USB sink conf")
-    pc.run(client, "mkdir -p /etc/sendspin/boss /etc/sendspin/usb",
-           label="create sendspin settings dirs")
+    for zone in zones:
+        pc.run(client, f"mkdir -p {shlex.quote(zone.settings_dir)}",
+               label=f"create {zone.settings_dir}")
     pc.run(client, "ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.boss",
            label="link sendspin.boss")
     pc.run(client, "ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.usb",
@@ -229,7 +320,15 @@ def deploy(client) -> None:
         check=False,
     )
 
-    lbu_track(client, sendspin_path)
+    # Pick up a changed zone list. The dashboard may not be installed yet.
+    pc.run(
+        client,
+        "rc-service pi-dashboard restart 2>/dev/null || true",
+        label="refresh pi-dashboard zones",
+        check=False,
+    )
+
+    lbu_track(client, sendspin_path, zones)
     pc.run(client, "env TMPDIR=/dev/shm lbu commit -d", label="lbu commit",
            timeout=600)
     report(client)
@@ -263,7 +362,7 @@ def main() -> int:
 
     try:
         deploy(client)
-    except pc.PiError as exc:
+    except (pc.PiError, ZoneError) as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
         return 1
     finally:

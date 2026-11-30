@@ -70,7 +70,7 @@ Pi (rasp-03) ── mDNS _bluespin._tcp ──> HA zeroconf flow ──> config 
    </service-group>
    ```
 
-   Written by `bt_source/scripts/install.sh` from the env file (template the four
+   Written by `source/scripts/install.sh` from the env file (template the four
    TXT values), then `systemctl restart avahi-daemon`.
 
 ### 2.2 Integration layout

@@ -76,7 +76,7 @@ def env_int(name: str, default: int, *, base: int = 10, minimum: int | None = No
     return value
 
 
-ZONE_PRESETS: dict[str, dict[str, Any]] = {
+DEFAULT_ZONE_PRESETS: dict[str, dict[str, Any]] = {
     "kitchen": {
         "label": "Kitchen Media",
         "source_port": 10001,
@@ -90,6 +90,62 @@ ZONE_PRESETS: dict[str, dict[str, Any]] = {
         "control_port": 10013,
     },
 }
+
+
+def parse_zone_presets(raw: str) -> dict[str, dict[str, Any]]:
+    """Parse BLUESPIN_ZONE_PRESETS (JSON) without crashing on bad input.
+
+    `fleet deploy source` publishes zones.toml as a compact JSON object so the
+    source package learns new zones without a code change. An empty or invalid
+    value falls back to the built-in presets.
+    """
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        logger.warning("BLUESPIN_ZONE_PRESETS is not valid JSON (%s); using defaults", exc)
+        return {}
+    if not isinstance(data, dict):
+        logger.warning("BLUESPIN_ZONE_PRESETS must be a JSON object; using defaults")
+        return {}
+
+    presets: dict[str, dict[str, Any]] = {}
+    for key, value in data.items():
+        zone = str(key).strip().lower()
+        if not zone or not isinstance(value, dict):
+            continue
+        ports: dict[str, int] = {}
+        for port_key in ("source_port", "repair_port", "control_port"):
+            try:
+                port = int(value[port_key])
+            except (KeyError, TypeError, ValueError):
+                logger.warning(
+                    "BLUESPIN_ZONE_PRESETS[%r].%s is not a port; skipping zone",
+                    key, port_key,
+                )
+                ports = {}
+                break
+            if not 1 <= port <= 65535:
+                logger.warning(
+                    "BLUESPIN_ZONE_PRESETS[%r].%s is out of range; skipping zone",
+                    key, port_key,
+                )
+                ports = {}
+                break
+            ports[port_key] = port
+        if not ports:
+            continue
+        presets[zone] = {
+            "label": str(value.get("label") or zone.replace("_", " ").title()),
+            **ports,
+        }
+    return presets
+
+
+ZONE_PRESETS: dict[str, dict[str, Any]] = (
+    parse_zone_presets(os.environ.get("BLUESPIN_ZONE_PRESETS", "")) or DEFAULT_ZONE_PRESETS
+)
 
 LATENCY_PRESETS: dict[str, int | None] = {
     "auto": None,

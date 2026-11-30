@@ -9,11 +9,11 @@ multi-room audio bridge: a diskless Alpine receiver with two independent
 Sendspin zones, and a Debian Bluetooth source that forwards any phone or tablet
 into those zones over ROC.
 
-> **Repository restructuring in progress.** Phases 1 and 2 have landed: host
-> tooling lives in `fleet/` behind a `python -m fleet` CLI, and the receiver
-> dashboard plus boot payloads live in `receiver/`. The remaining moves
-> (`source/`, `zones.toml`, doc consolidation) are described in
-> `docs/RESTRUCTURE_PLAN.md`; `AGENTS.md` is the canonical guide for
+> **Repository restructuring in progress.** Phases 1-4 have landed: host
+> tooling lives in `fleet/`, the receiver dashboard and boot payloads live in
+> `receiver/`, the source package lives in `source/`, and `zones.toml` drives
+> the zone matrix. Remaining work is documentation consolidation and CI cleanup
+> in `docs/RESTRUCTURE_PLAN.md`; `AGENTS.md` is the canonical guide for
 > contributors and agents.
 
 ## Roles
@@ -21,7 +21,7 @@ into those zones over ROC.
 | Role | Hardware | Software | Purpose |
 | --- | --- | --- | --- |
 | **Receiver** | Pi 3B, diskless Alpine Linux, Allo Boss DAC (kitchen) + Apple USB-C DAC (deck) | `sendspin` daemons behind PipeWire, served by `roc-receivers` | Two independent Music Assistant zones: `zone_kitchen` (:8927) and `zone_deck` (:8928) |
-| **Source** | Pi (`rasp-03`, Debian 13) + USB Bluetooth adapter | `bt_source/` (BlueSpin ROC) | Bluetooth A2DP sink → PipeWire → ROC sender, so any phone/tablet can feed the receiver |
+| **Source** | Pi (`rasp-03`, Debian 13) + USB Bluetooth adapter | `source/` (BlueSpin ROC) | Bluetooth A2DP sink → PipeWire → ROC sender, so any phone/tablet can feed the receiver |
 | **Home Assistant** | Home Assistant + HACS | `custom_components/bluespin/` | One config entry and `custom:bluespin-card` per source Pi |
 | **Host tooling** | Windows/Linux workstation | `fleet/` (`python -m fleet`) | SSH provisioning, diagnostics and fleet maintenance |
 
@@ -48,8 +48,8 @@ Secrets live outside git:
 
 - `secrets.json` – receiver: `PI_IP`, `PI_USERNAME`, `PI_PASSWORD`, optional
   `PI_SSH_KEY`, `DASHBOARD_PORT`, `BESZEL_*`.
-- `bt_source/deploy/secrets.env` – source: copy
-  `bt_source/deploy/secrets.env.example`; `PI_HOST`, `PI_USER`,
+- `source/deploy/secrets.env` – source: copy
+  `source/deploy/secrets.env.example`; `PI_HOST`, `PI_USER`,
   `PI_PASSWORD`/`PI_SSH_KEY` plus `BLUESPIN_*`.
 
 Common commands (canonical `fleet` CLI):
@@ -87,6 +87,8 @@ compatibility wrappers.
   presets, allow-connect and live status.
 - Settings changed in the UI persist to `/var/lib/bluespin/settings.json` and
   override `BLUESPIN_*` environment values on restart.
+- Zone presets are generated from `zones.toml` at deploy time and shipped as
+  `BLUESPIN_ZONE_PRESETS`, so the source learns new zones without a code change.
 
 ## Home Assistant
 
@@ -116,15 +118,17 @@ installed alongside the integration.
 | `fleet/deploy/receiver.py` | Orchestrates `receiver/system/` plus packages, services and LBU persistence |
 | `fleet/deploy/dashboard.py` | Receiver dashboard deployment with syntax gate, health check and rollback |
 | `fleet/deploy/beszel.py` | Beszel agent installation and configuration |
-| `fleet/deploy/source.py` | Source Pi deployment driver |
+| `fleet/deploy/source.py` | Source Pi deployment driver, including generated zone presets |
+| `fleet/zones.py` | Loads and validates `zones.toml`; shapes receiver dashboard and source payloads |
+| `zones.toml` | Single source of truth for zone names, services, ALSA cards, ports and ROC defaults |
 | `custom_components/bluespin/` | Home Assistant integration (HACS custom repository) + Lovelace card |
-| `bt_source/` | BlueSpin ROC source package (`bluespin_pi`), web UI, systemd unit, installer, tests and `pyproject.toml` |
+| `source/` | BlueSpin ROC source package (`bluespin_pi`), web UI, systemd unit, installer, tests and `pyproject.toml` |
 | `doctor.py`, `deploy_*.py` | Compatibility wrappers around `fleet` (old commands still work) |
 | `ha/` | Home Assistant user guide; deprecated YAML package retained for history |
 | `tests/` | Receiver dashboard, host tooling and HA API tests |
 | `AGENTS.md` | Canonical contributor/agent guide: constraints, repo map, workflow |
 | `WALKTHROUGH.md` | Full build/ops runbook, including the Alpine LBU quirks |
-| `docs/RESTRUCTURE_PLAN.md` | Planned `receiver/` + `source/` + `fleet/` layout and migration phases |
+| `docs/RESTRUCTURE_PLAN.md` | Layout migration plan, decisions and phase status |
 | `CODE_REVIEW.md` | Dated review with findings and remediation status |
 | `assets/` | Project icons (`icon.png` for the README, `bluespin-icon.png` for larger use) |
 
@@ -140,6 +144,11 @@ installed alongside the integration.
   Ethernet. `ldpc` is intentionally unsupported (not built into the `roc-*`
   tools used here). The receiver owns the end-to-end latency; the source does
   not add its own `node.latency`.
+- Zone names, services, Sendspin ports, ROC ports and ALSA cards live in
+  `zones.toml`. The receiver deploy renders `/etc/conf.d/sendspin.*` and the
+  dashboard's zone list from it; the source deploy ships the same data as
+  `BLUESPIN_ZONE_PRESETS`. Tests fail if the receiver defaults, source defaults
+  or `configure-roc-receivers` drift.
 - Applying ROC settings only restarts `roc-receivers` when a value actually
   changed; an identical request is a no-op.
 - Receiver changes are not persistent until they are committed to the LBU
@@ -149,7 +158,7 @@ installed alongside the integration.
 
 ```powershell
 .venv\Scripts\python.exe -m pytest        # receiver dashboard + host tools + HA API
-cd bt_source; ..\.venv\Scripts\python.exe -m pytest
+cd source; ..\.venv\Scripts\python.exe -m pytest
 .venv\Scripts\python.exe -m ruff check .
 ```
 

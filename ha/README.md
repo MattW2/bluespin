@@ -28,7 +28,7 @@ same: copy that folder from the repo and restart.
 ## Add a source Pi
 
 **Automatic (mDNS):** the Pi advertises `_bluespin._tcp` once
-`bt_source/scripts/install.sh` has run. Home Assistant shows a **Discovered**
+`source/scripts/install.sh` has run. Home Assistant shows a **Discovered**
 card under Settings → Devices & Services; choose **Configure** and confirm.
 
 **Manual:** Settings → Devices & Services → **Add Integration** →

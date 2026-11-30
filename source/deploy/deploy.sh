@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Thin wrapper only. The supported deploy path is deploy_bt_source.py: it uses
+# Thin wrapper only. The supported deploy path is `python -m fleet deploy source`: it uses
 # the shared pi_common SSH layer (host-key pinning, exit-code checks, timeouts,
 # LF-normalized SFTP), installs the env file with mode 0600 and reports health.
 #

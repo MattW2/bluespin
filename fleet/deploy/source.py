@@ -1,34 +1,48 @@
 #!/usr/bin/env python3
 """Deploy the BlueSpin ROC Source package to the Bluetooth source Pi.
 
-Reads connection settings from bt_source/deploy/secrets.env (see
-bt_source/deploy/secrets.env.example). Uploads bt_source/ to the Pi, installs
-the system configuration with scripts/install.sh, and reports service health.
+Reads connection settings from source/deploy/secrets.env (see
+source/deploy/secrets.env.example). Uploads source/ to the Pi, installs the
+system configuration with scripts/install.sh, and reports service health.
 
-    python deploy_bt_source.py                # full deploy
-    python deploy_bt_source.py --dry-run      # show the remote mutations only
-    python deploy_bt_source.py --check-only   # skip upload/install, just report
+    python -m fleet deploy source                # full deploy
+    python -m fleet deploy source --dry-run      # show the remote mutations only
+    python -m fleet deploy source --check-only   # skip upload/install, just report
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import shlex
 import sys
 from pathlib import Path
 
 from .. import pi as pc
+from ..zones import Zone, ZoneError, load_zones, source_presets
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-BT_SOURCE_DIR = ROOT_DIR / "bt_source"
+SOURCE_DIR = ROOT_DIR / "source"
 UPLOAD_SUBDIRS = ("bluespin_pi", "scripts", "systemd")
 UPLOAD_FILES = ("pyproject.toml", "README.md")
+
+
+def build_bluespin_env(cfg: dict, zones: list[Zone]) -> dict[str, str]:
+    """Merge operator env with the generated zone presets."""
+    bluespin_env = dict(cfg["bluespin_env"])
+    bluespin_env.setdefault("BLUESPIN_TARGET_ZONE", zones[0].id)
+    bluespin_env["BLUESPIN_ZONE_PRESETS"] = json.dumps(
+        source_presets(zones), separators=(",", ":")
+    )
+    return bluespin_env
 
 
 def deploy(client, cfg: dict) -> None:
     user = cfg["user"]
     remote_base = f"/home/{user}/bluespin-pi"
-    env_text = "\n".join(f"{k}={v}" for k, v in cfg["bluespin_env"].items()) + "\n"
+    zones = load_zones()
+    bluespin_env = build_bluespin_env(cfg, zones)
+    env_text = "\n".join(f"{k}={v}" for k, v in bluespin_env.items()) + "\n"
 
     pc.run(
         client,
@@ -36,9 +50,9 @@ def deploy(client, cfg: dict) -> None:
         label=f"reset {remote_base}",
     )
     for sub in UPLOAD_SUBDIRS:
-        pc.upload_tree(client, BT_SOURCE_DIR / sub, f"{remote_base}/{sub}")
+        pc.upload_tree(client, SOURCE_DIR / sub, f"{remote_base}/{sub}")
     for fname in UPLOAD_FILES:
-        local = BT_SOURCE_DIR / fname
+        local = SOURCE_DIR / fname
         if local.exists():
             pc.upload_file(client, local, f"{remote_base}/{fname}")
 
@@ -98,7 +112,7 @@ def main() -> int:
         return 1
 
     prompt = (
-        f"Deploy bt_source to {cfg['user']}@{cfg['host']} "
+        f"Deploy the BlueSpin source package to {cfg['user']}@{cfg['host']} "
         "(restarts bluetooth + bluespin, audio drops)?"
     )
     if not (args.yes or args.dry_run or args.check_only) and not pc.confirm(prompt):
@@ -117,7 +131,7 @@ def main() -> int:
         if not args.dry_run:
             report(client, cfg)
         print("\nBlueSpin ROC Source deploy finished.")
-    except pc.PiError as exc:
+    except (pc.PiError, ZoneError) as exc:
         print(f"\nERROR: {exc}", file=sys.stderr)
         return 1
     finally:

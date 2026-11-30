@@ -50,26 +50,71 @@ def load_dashboard_page():
     raise RuntimeError("Dashboard template not found; looked in: " + ", ".join(checked))
 
 
-ZONES = [
+DASHBOARD_ZONES_PATH = "/etc/pi-dashboard-zones.json"
+
+# Fallback used on developer machines and before the first receiver deploy.
+# `fleet deploy receiver` writes DASHBOARD_ZONES_PATH from zones.toml, and the
+# zone consistency test keeps this list in sync with that file.
+DEFAULT_ZONES = [
     {
         "id": "boss",
+        "roc_zone": "kitchen",
         "service": "sendspin.boss",
         "conf": "/etc/conf.d/sendspin.boss",
         "log": "/var/log/sendspin.boss.log",
+        "settings_dir": "/etc/sendspin/boss",
         "default_card": 0,
         "mixer": "Digital",
         "hardware_label": "Allo Boss DAC (I2S)",
     },
     {
         "id": "usb",
+        "roc_zone": "deck",
         "service": "sendspin.usb",
         "conf": "/etc/conf.d/sendspin.usb",
         "log": "/var/log/sendspin.usb.log",
+        "settings_dir": "/etc/sendspin/usb",
         "default_card": 1,
         "mixer": "Headphone",
         "hardware_label": "Apple USB-C 3.5mm DAC",
     },
 ]
+
+
+def _load_dashboard_zones():
+    """Load the deployed zone list, falling back to DEFAULT_ZONES."""
+    raw = os.environ.get("DASHBOARD_ZONES", "").strip()
+    path = Path(os.environ.get("DASHBOARD_ZONES_FILE", DASHBOARD_ZONES_PATH))
+    if raw:
+        source = "DASHBOARD_ZONES"
+    else:
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return [dict(zone) for zone in DEFAULT_ZONES]
+        except OSError as exc:
+            logger.warning("Cannot read %s: %s; using built-in zones", path, exc)
+            return [dict(zone) for zone in DEFAULT_ZONES]
+        source = str(path)
+
+    try:
+        zones = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        logger.warning("Invalid %s: %s; using built-in zones", source, exc)
+        return [dict(zone) for zone in DEFAULT_ZONES]
+    required = {"id", "roc_zone", "service", "conf", "log"}
+    if (
+        not isinstance(zones, list)
+        or not zones
+        or any(not isinstance(zone, dict) or not required <= zone.keys() for zone in zones)
+    ):
+        logger.warning("Invalid %s: expected a non-empty list of zone objects", source)
+        return [dict(zone) for zone in DEFAULT_ZONES]
+    return zones
+
+
+ZONES = _load_dashboard_zones()
+ROC_ZONES = tuple(zone.get("roc_zone") or zone["id"] for zone in ZONES)
 
 AUX_SERVICES = [
     {"service": "pipewire-system", "label": "PipeWire Audio Mixer", "log": "/var/log/pipewire-system.log"},
@@ -83,9 +128,7 @@ AUX_SERVICES = [
     {"service": "pi-dashboard", "label": "Pi Status Dashboard", "log": "/var/log/pi-dashboard.log"},
 ]
 
-ALLOWED_RESTARTS = {
-    "sendspin.boss",
-    "sendspin.usb",
+ALLOWED_RESTARTS = {zone["service"] for zone in ZONES} | {
     "pipewire-system",
     "wireplumber-system",
     "roc-receivers",
@@ -95,7 +138,6 @@ ALLOWED_RESTARTS = {
 
 # ROC zone names are the keys of /etc/roc-receivers.json and must match the
 # zone presets the source Pi sends. ldpc is not built into the roc-* tools here.
-ROC_ZONES = ("kitchen", "deck")
 VALID_ROC_FEC = ("disable", "rs8m")
 ROC_CONFIG_PATH = "/etc/roc-receivers.json"
 # lbu writes its archive through $TMPDIR; the tmpfs root is only 650 MB.
@@ -105,16 +147,18 @@ LBU_COMMAND = ["env", "TMPDIR=/dev/shm", "lbu", "commit", "-d"]
 LBU_TIMEOUT = 300
 
 LBU_WATCH_PATHS = [
-    "/etc/sendspin/boss/identity-daemon.json",
-    "/etc/sendspin/boss/pairing-store-daemon.json",
-    "/etc/sendspin/usb/identity-daemon.json",
-    "/etc/sendspin/usb/pairing-store-daemon.json",
-    "/etc/conf.d/sendspin.boss",
-    "/etc/conf.d/sendspin.usb",
+    *[
+        f"{zone['settings_dir']}/{name}"
+        for zone in ZONES
+        if zone.get("settings_dir")
+        for name in ("identity-daemon.json", "pairing-store-daemon.json")
+    ],
+    *[f"/etc/conf.d/{zone['service']}" for zone in ZONES],
     "/etc/conf.d/beszel-agent",
     "/etc/conf.d/pi-dashboard",
     "/etc/asound.conf",
     "/etc/roc-receivers.json",
+    "/etc/pi-dashboard-zones.json",
     "/etc/pipewire/roc-receivers.conf",
     "/etc/init.d/pipewire-system",
     "/etc/init.d/wireplumber-system",

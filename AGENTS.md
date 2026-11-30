@@ -54,11 +54,13 @@ Other fixed values:
 - ROC FEC: `disable` on wired Ethernet, `rs8m` on Wi-Fi. `ldpc` is not built
   into the packaged ROC tools and must not be offered.
 
-Changing a zone/port means changing **all** of: `receiver/dashboard_server.py`,
-`receiver/system/conf.d/*`, `fleet/deploy/receiver.py`,
-`bt_source/bluespin_pi/config.py`,
-`bt_source/scripts/install.sh`, `bt_source/deploy/secrets.env.example`, and the
-HA docs. A `zones.toml` single source of truth is planned (see §12).
+Zone names, services, Sendspin ports, ROC ports, ALSA cards and ROC defaults
+live in **`zones.toml`**. Edit that file, run the tests, and deploy:
+`fleet deploy receiver` renders `/etc/conf.d/sendspin.*` and
+`/etc/pi-dashboard-zones.json`; `fleet deploy source` publishes
+`BLUESPIN_ZONE_PRESETS`. Do not copy the matrix back into code or docs.
+`tests/test_zones.py` fails if the receiver fallback, source presets or
+`configure-roc-receivers` defaults drift from `zones.toml`.
 
 ## 4. Repository map (current)
 
@@ -68,20 +70,22 @@ HA docs. A `zones.toml` single source of truth is planned (see §12).
 | `receiver/templates/dashboard.html` | Dashboard HTML/CSS/JS (read from `/usr/share/pi-dashboard/` on the Pi) | Changing the UI |
 | `receiver/system/` | OpenRC, PipeWire, WirePlumber, ALSA, cron and helper scripts, uploaded verbatim | Changing what the receiver runs at boot |
 | `fleet/` | Host-side package: SSH/secrets, diagnostics, provisioning drivers | All host tooling changes |
+| `fleet/zones.py` | Loads/validates `zones.toml`, shapes dashboard and source payloads | Changing the zone model |
+| `zones.toml` | Single source of zone names, services, ports, ALSA cards and ROC defaults | Adding/changing a zone |
 | `fleet/deploy/receiver.py` | Orchestrates `receiver/system/` plus packages, services and LBU | Changing receiver provisioning steps |
 | `fleet/deploy/dashboard.py` | Dashboard deployment with syntax gate, health check, rollback, log cap | Changing dashboard deployment only |
 | `fleet/deploy/beszel.py` | Beszel agent install/config on the receiver | Monitoring changes |
-| `fleet/deploy/source.py` | Source deployment: upload `bt_source/`, write env, run `install.sh` | Source provisioning |
+| `fleet/deploy/source.py` | Source deployment: upload `source/`, write env, run `install.sh` | Source provisioning |
 | `fleet/doctor.py` | Read-only diagnostics and guarded maintenance (`status`, `source-status`, `logs`, `lbu`, `audio`, `roc`, `ports`, `clean`, `restart`, `commit`, …) | Adding diagnostics; prefer extending this over new one-off scripts |
 | `fleet/pi.py` | Shared SSH/SFTP, secrets, host-key pinning, timeouts, dry-run | All host tooling changes |
 | `doctor.py`, `deploy_*.py` | Thin compatibility wrappers around `fleet` | Keep working until the CLI is routine |
-| `bt_source/bluespin_pi/` | Source runtime (`app`, `config`, `bluetooth_manager`, `roc_transport`, `level_monitor`, `web_ui`, `templates/`) | Source behaviour |
-| `bt_source/scripts/install.sh` | BlueZ/PipeWire/systemd/Avahi setup on the source Pi | Source OS-level setup |
-| `bt_source/systemd/bluespin.service` | Source systemd unit (`/opt/bluespin/venv/bin/python -m bluespin_pi`) | Source service definition |
-| `bt_source/deploy/` | `secrets.env.example`, thin `deploy.sh` / `deploy.ps1` wrappers | Source credentials/deploy wrappers |
+| `source/bluespin_pi/` | Source runtime (`app`, `config`, `bluetooth_manager`, `roc_transport`, `level_monitor`, `web_ui`, `templates/`) | Source behaviour |
+| `source/scripts/install.sh` | BlueZ/PipeWire/systemd/Avahi setup on the source Pi | Source OS-level setup |
+| `source/systemd/bluespin.service` | Source systemd unit (`/opt/bluespin/venv/bin/python -m bluespin_pi`) | Source service definition |
+| `source/deploy/` | `secrets.env.example`, thin `deploy.sh` / `deploy.ps1` wrappers | Source credentials/deploy wrappers |
 | `custom_components/bluespin/` | HA integration + card (HACS requires this exact path) | HA entities, services, discovery, card |
 | `tests/` | Receiver dashboard, host-tool and HA API tests | — |
-| `bt_source/tests/` | Source package tests | — |
+| `source/tests/` | Source package tests | — |
 | `ha/README.md` | Current HA user guide | HA user-facing docs |
 | `ha/bluespin_roc_package.yaml`, `ha/dashboard_card.yaml` | Deprecated single-device YAML package (superseded by the integration) | Do not extend; archive/remove per §12 |
 | `ha/MULTI_DEVICE_PLAN.md` | Historical multi-device design notes | Rarely; keep as history |
@@ -103,7 +107,7 @@ python -m venv .venv
 .venv\Scripts\python.exe -m ruff check .
 
 # Source package (separate pytest config)
-cd bt_source; ..\.venv\Scripts\python.exe -m pytest; ..\.venv\Scripts\python.exe -m ruff check .
+cd source; ..\.venv\Scripts\python.exe -m pytest; ..\.venv\Scripts\python.exe -m ruff check .
 
 # Deploy (canonical)
 .venv\Scripts\python.exe -u -m fleet deploy source --dry-run    # then --yes
@@ -128,7 +132,7 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 
 - Receiver: `secrets.json` → `PI_IP`, `PI_USERNAME`, `PI_PASSWORD`, optional
   `PI_SSH_KEY`, `DASHBOARD_PORT`, `BESZEL_*`.
-- Source: `bt_source/deploy/secrets.env` → `PI_HOST`, `PI_PORT`, `PI_USER`,
+- Source: `source/deploy/secrets.env` → `PI_HOST`, `PI_PORT`, `PI_USER`,
   `PI_PASSWORD`/`PI_SSH_KEY`, plus `BLUESPIN_*`.
 - Both are gitignored. Never commit, print, log, or put a password on a command
   line (`ps` leaks it). `fleet/pi.py` feeds `sudo -S` over stdin for this reason.
@@ -177,6 +181,8 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 - BlueZ class `0x200414` and `NoInputNoOutput` ("Just Works") are intentional.
 - FEC/latency presets are resolved from the uplink unless pinned; the source
   pushes only ROC settings to the receiver's `/api/roc/config`.
+- `BLUESPIN_ZONE_PRESETS` is generated from `zones.toml` by `fleet deploy
+  source`; do not hand-maintain a second zone list in the env file.
 - Settings changed in the web UI are persisted atomically to
   `/var/lib/bluespin/settings.json` and override env on next start.
 
@@ -217,19 +223,19 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
    lost on reboot.
 7. **Update docs in the same change** when paths, commands, ports, or behaviour
    change: `README.md`, this file, `WALKTHROUGH.md`, `ha/README.md`,
-   `bt_source/README.md` as applicable.
+   `source/README.md` as applicable.
 
 ## 9. Testing and CI
 
 - Root suite (`tests/`): dashboard parsing/API, host tooling, HA API client.
-- Source suite (`bt_source/tests/`): config resolution, ROC sink rendering,
+- Source suite (`source/tests/`): config resolution, ROC sink rendering,
   level metering, pairing window, aiohttp endpoints. PipeWire/BlueZ are stubbed.
 - No test may require a Raspberry Pi, network access, or installed HA.
 - New receiver endpoints and ROC/config writers need tests; new source
   pure functions need tests. `receiver/dashboard_server.py` and
   `roc_transport.py` are the highest-risk untested areas — add coverage when
   touching them.
-- Ruff configs: root `ruff.toml`, source `bt_source/pyproject.toml`. Both must
+- Ruff configs: root `ruff.toml`, source `source/pyproject.toml`. Both must
   pass.
 
 ## 10. Documentation rules
@@ -241,7 +247,7 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   something is planned, label it planned.
 - One canonical explanation per topic: wiring/ports here and in `README.md`,
   deep runbook steps in `WALKTHROUGH.md`, HA usage in `ha/README.md`, source
-  configuration in `bt_source/README.md`.
+  configuration in `source/README.md`.
 - `CODE_REVIEW.md` is a dated snapshot. Its §11 records the remediation status;
   do not treat older sections as open work without checking the code.
 - Branding assets live in `assets/` (`icon.png` for README/UI, larger
@@ -281,13 +287,17 @@ A multi-phase restructure is tracked in
 - Phase 2: `receiver/` contains the dashboard, its template, and the real
   `system/` payload tree; the receiver and dashboard drivers upload files
   instead of writing heredocs.
+- Phase 3: `bt_source/` is now `source/`; CI, pytest paths, secrets and docs
+  follow the new name. Package/CLI names stayed `bluespin_pi` and
+  `bluespin-pi`.
+- Phase 4: `zones.toml` is the single zone matrix; receiver config/dashboard
+  payloads and source presets are rendered from it, with consistency tests.
 
 Still planned:
 
-- `source/` (renamed from `bt_source/`),
-- `zones.toml` as the single zone/port matrix,
-- `tests/{receiver,source,fleet,integration}/`,
-- `docs/` for long-form documentation.
+- `tests/{receiver,source,fleet,integration}/` regrouping,
+- `docs/` consolidation (WALKTHROUGH, HA guide, historical review),
+- CI cleanup and final path/link checks.
 
 Until then, use the paths in §4. Update this file in the same change that moves
 code.
