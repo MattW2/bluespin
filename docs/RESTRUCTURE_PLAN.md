@@ -1,6 +1,6 @@
 # Restructure Plan — BlueSpin / Raspberry Pi Sendspin
 
-**Status:** Phases 1-4 landed; Phases 5-6 pending
+**Status:** all phases landed; hardware-only smoke checks remain
 **Created:** 2026-11-29
 **Decisions:** adopt **BlueSpin** as the umbrella name; sibling top-level
 directories; host CLI as a package with thin root wrappers; rename `bt_source/`
@@ -214,7 +214,7 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
       `working-directory`, `pytest.ini`, `.gitignore`, docs and HA references.
 - [x] Keep `/opt/bluespin`, `/etc/bluespin`, `bluespin_pi`, `bluespin-pi` and
       the root `deploy_bt_source.py` wrapper name unchanged.
-- **Acceptance:** root pytest (87 tests) and ruff pass; `cd source && pytest`
+- **Acceptance:** root pytest (89 tests) and ruff pass; `cd source && pytest`
       passes. A live `--check-only` deploy remains for the next hardware
       session.
 
@@ -236,35 +236,36 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
   overwrite tuned latency/FEC; only the defaults generated on a fresh install
   come from `zones.toml`.
 - **Acceptance:** changing a port in `zones.toml` reaches both deploy paths;
-  87 tests and ruff pass.
+  89 tests and ruff pass.
 
-### Phase 5 — Documentation
+### Phase 5 — Documentation — **landed**
 
-- Write the final `README.md` for the new layout: identity, topology, roles,
-  quick start, repo map, HA, docs index, security note, tests.
-- Keep `AGENTS.md` canonical; remove its "current map" caveats and point at the
-  new paths. It must still cover every constraint in the old `GEMINI.md`.
-- Move and dedupe `WALKTHROUGH.md`: link to `receiver/system/**` instead of
-  restating scripts; replace the stale final HA/YAML section with a pointer to
-  `docs/home-assistant.md`.
-- Move `ha/README.md` → `docs/home-assistant.md`; archive the deprecated YAML
-  package; move `MULTI_DEVICE_PLAN.md` to `docs/plans/`.
-- Add a "historical document" banner to `CODE_REVIEW.md`.
-- **Acceptance:** no absolute `file:///` links; every path mentioned exists;
-  README, AGENTS and WALKTHROUGH agree on commands and locations.
+- [x] Rewrite `README.md`: identity, topology, roles, quick start, repo map,
+      HA, documentation index, design notes and tests.
+- [x] Keep `AGENTS.md` canonical and point it at the new paths and docs.
+- [x] Move/dedupe the runbook to `docs/WALKTHROUGH.md`; it now links to
+      `receiver/system/**`, `zones.toml` and the HA guide instead of restating
+      the service files.
+- [x] Move the HA guide to `docs/home-assistant.md`; archive the YAML package
+      under `docs/archive/ha-yaml-package/`; move the multi-device plan to
+      `docs/plans/`.
+- [x] Add historical banners to `docs/CODE_REVIEW.md` and the archived plan.
+- **Acceptance:** the Markdown link test (`tests/test_docs.py`) passes, no
+  relative links point at missing files, and no live document uses
+  `file:///` links.
 
-### Phase 6 — CI and cleanup
+### Phase 6 — CI and cleanup — **landed**
 
-- Split CI into receiver+fleet, source, and integration jobs with explicit
-  paths; keep `py_compile`/`compileall`.
-- Add a lightweight link/path check for Markdown (script or
-  `markdown-link-check`) and a `zones.toml` consistency test.
-- Remove compatibility wrappers if the new CLI has proven itself; otherwise
-  document them as supported aliases.
-- Delete local caches (`__pycache__`, `.pytest_cache`, `.ruff_cache`) and any
-  generated files.
-- **Acceptance:** CI green from a clean clone; `git grep` finds no stale
-  `bt_source/`, `GEMINI`, or deprecated-HA references outside the archive.
+- [x] Split CI into receiver+fleet, integration and source jobs with explicit
+      paths; keep `py_compile`/`compileall`.
+- [x] Add `tests/test_docs.py` as the Markdown link/path check and keep the
+      `zones.toml` consistency tests.
+- [x] Keep the root `doctor.py` / `deploy_*.py` wrappers as documented
+      supported aliases.
+- [x] Delete local caches (`__pycache__`, `.pytest_cache`, `.ruff_cache`) and
+      the empty `ha/` directory.
+- **Acceptance:** tests and ruff are green; `git grep` finds `bt_source` only in
+      the historical review/plan, the wrapper name and phase history.
 
 ## 7. Verification checklist
 
@@ -319,3 +320,5 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
 | 2026-11-29 | Phase 2: `receiver/` dashboard + template, `receiver/system/` payload tree, file-upload deployers, receiver payload tests. |
 | 2026-11-29 | Phase 3: `bt_source/` renamed to `source/`; paths, CI, pytest, secrets and docs updated. |
 | 2026-11-29 | Phase 4: `zones.toml` + `fleet/zones.py`; receiver config/dashboard and source presets rendered; consistency tests added. |
+| 2026-11-29 | Phase 5: docs moved to `docs/`, runbook deduped, HA YAML archived, historical banners added. |
+| 2026-11-29 | Phase 6: CI split into three jobs, Markdown link test added, wrappers kept as aliases, caches removed. |

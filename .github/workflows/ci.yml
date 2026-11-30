@@ -6,8 +6,8 @@ on:
   pull_request:
 
 jobs:
-  receiver-and-tools:
-    name: Receiver dashboard + host tools
+  receiver-and-fleet:
+    name: Receiver + fleet tooling
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,10 +22,29 @@ jobs:
         run: python -m py_compile receiver/dashboard_server.py doctor.py deploy_services.py deploy_dashboard.py deploy_bt_source.py deploy_beszel.py
       - name: Compile the host and receiver trees
         run: python -m compileall -q fleet receiver
-      - name: Compile the Home Assistant integration
-        run: python -m compileall -q custom_components
       - name: Tests
-        run: python -m pytest tests
+        run: >-
+          python -m pytest
+          tests/test_dashboard_server.py
+          tests/test_fleet_cli.py
+          tests/test_receiver_system.py
+          tests/test_zones.py
+          tests/test_docs.py
+
+  integration:
+    name: Home Assistant integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: pip install -r requirements.txt
+      - name: Compile the integration
+        run: python -m compileall -q custom_components
+      - name: Test the API client
+        run: python -m pytest tests/test_bluespin_api.py
 
   source-package:
     name: BlueSpin source package

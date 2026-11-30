@@ -1,5 +1,5 @@
 # DEPRECATED: card for the single-device YAML package. Use
-# `type: custom:bluespin-card` from the HACS integration instead (ha/README.md).
+# `type: custom:bluespin-card` from the HACS integration instead (docs/home-assistant.md).
 # Lovelace Dashboard Card for BlueSpin ROC Bluetooth Receiver
 type: entities
 title: BlueSpin Bluetooth Receiver

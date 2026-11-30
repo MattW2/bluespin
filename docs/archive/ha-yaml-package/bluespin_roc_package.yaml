@@ -1,5 +1,5 @@
 # DEPRECATED: single-device YAML package. Use the HACS integration in
-# custom_components/bluespin/ instead (see ha/README.md); it supports one device
+# custom_components/bluespin/ instead (see docs/home-assistant.md); it supports one device
 # per source Pi, mDNS discovery and a per-device card.
 #
 # Home Assistant Package for the BlueSpin ROC source Pi.

@@ -1,5 +1,11 @@
 # Code Review — RaspberryPi Sendspin
 
+> **Historical document.** This review was written before the `fleet/`,
+> `receiver/`, `source/` and `zones.toml` restructure. File paths and line
+> numbers below refer to the old layout; use [`AGENTS.md`](../AGENTS.md) and the
+> rest of [`docs/`](.) for current instructions. Section 11 records the
+> remediation status at the time.
+
 **Date:** 2026-11-29
 **Scope:** Full read-only review of the repository. **No code was changed.**
 **Verified baseline:** `git status` clean (7 commits). `pytest` in `bt_source/` → **7 passed in 5.65s**. `.gitattributes` forces LF for `*.sh` / `*.service` / `*.conf` / `*.py` (confirmed 0 CRLF bytes in `install.sh`, `deploy.sh`, `bluespin.service`, `pyproject.toml`). `secrets.json` and `bt_source/deploy/secrets.env` exist on disk with live values but are correctly gitignored and absent from the git index (verified with `git ls-files` / `git check-ignore`).

@@ -109,16 +109,19 @@ Full list: `bluespin.start_pairing` (`duration_s` optional), `stop_pairing`,
 
 ## Multiple zones
 
-The zone list is read from the Pi's `zone_options` (today `kitchen` and `deck`),
-so when the receiver gains a third zone and the source package learns it, the
-select in Home Assistant grows automatically — no integration release needed.
+The zone list is read from the Pi's `zone_options` (today `kitchen` and `deck`).
+`fleet deploy source` publishes the zones defined in
+[`zones.toml`](../zones.toml) as `BLUESPIN_ZONE_PRESETS`, so adding a zone and
+redeploying updates the select in Home Assistant without an integration release.
 Two source Pis must never target the **same** zone; the receiver has one ROC
 listener per zone.
 
 ## Migrating from the YAML package
 
-`ha/bluespin_roc_package.yaml` (a single-device REST/template package) is
-deprecated. Before installing the integration, delete it from
+The old `bluespin_roc_package.yaml` (a single-device REST/template package) is
+archived under
+[`archive/ha-yaml-package/`](archive/ha-yaml-package/) and must not be installed.
+Before installing the integration, delete it from
 `configuration.yaml`/`packages/`, restart, and remove the old
 `sensor.bluespin_roc_status` entities if they linger (Settings → Entities →
 filter "bluespin"). Otherwise you will see duplicate sensors.

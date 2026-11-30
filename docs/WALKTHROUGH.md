@@ -3,7 +3,7 @@
 This document provides complete instructions for setting up a new diskless Alpine Linux system from scratch to run multiplexed `sendspin` services, and maintaining/debugging an existing system.
 
 > [!NOTE]
-> The canonical copies of the receiver's OpenRC, PipeWire, WirePlumber, ALSA and helper scripts now live in [`receiver/system/`](receiver/system/). The inline scripts below are illustrative walkthroughs; `python -m fleet deploy receiver` uploads the files verbatim. When the two disagree, `receiver/system/` is authoritative.
+> The canonical copies of the receiver's OpenRC, PipeWire, WirePlumber, ALSA and helper scripts now live in [`receiver/system/`](../receiver/system/). The inline scripts below are illustrative walkthroughs; `python -m fleet deploy receiver` uploads the files verbatim. When the two disagree, `receiver/system/` is authoritative.
 
 ---
 
@@ -119,121 +119,70 @@ pip install --break-system-packages sendspin
 
 ---
 
-### 6. Create Multiplexed OpenRC Services
-Standard OpenRC process matching fails when running multiple instances of python daemons. To avoid PID matching conflicts, we use OpenRC's native `supervise-daemon`.
+### 6. Install the Receiver Service Payload
 
-#### A. Base Service Script
-Create `/etc/init.d/sendspin`:
-```bash
-#!/sbin/openrc-run
+The canonical files live in [`receiver/system/`](../receiver/system/). Do not copy
+the inline scripts from older revisions of this document; `fleet deploy receiver`
+uploads the real files with the correct modes and paths.
 
-name="Sendspin Daemon"
-description="Sendspin multi-room audio client instance ($RC_SVCNAME)"
-supervisor="supervise-daemon"
+| Repo path | Installed at | Purpose |
+| --- | --- | --- |
+| `system/alsa/asound.conf` | `/etc/asound.conf` | `zone_kitchen` / `zone_deck` PipeWire PCMs |
+| `system/pipewire/10-headless-zones.conf` | `/etc/pipewire/pipewire.conf.d/` | Boss DAC sink and 48 kHz graph |
+| `system/wireplumber/50-headless.conf` | `/etc/wireplumber/wireplumber.conf.d/` | Headless policy without D-Bus/udev |
+| `system/init.d/sendspin` | `/etc/init.d/sendspin` | Base service used through `sendspin.boss` / `sendspin.usb` symlinks |
+| `system/conf.d/sendspin.conf.template` | `/etc/conf.d/sendspin.<zone>` | Rendered from `zones.toml` by the deployer |
+| `system/init.d/{pipewire-system,wireplumber-system,roc-receivers,monitor-usb-dac}` | `/etc/init.d/` | Receiver daemons |
+| `system/usr/bin/{configure-roc-receivers,monitor-usb-dac}` | `/usr/bin/` | ROC config generator and DAC hotplug monitor |
+| `system/crond/cap-audio-logs` | `/etc/periodic/15min/` | Bounds tmpfs logs |
 
-# Load config if it exists
-[ -f "/etc/conf.d/$RC_SVCNAME" ] && . "/etc/conf.d/$RC_SVCNAME"
+Run the receiver deploy from the workstation:
 
-command="/usr/bin/sendspin"
-command_args="daemon --name \"${SENDSPIN_NAME:-$RC_SVCNAME}\" ${SENDSPIN_ARGS}"
-supervise_daemon_args="--stdout /var/log/$RC_SVCNAME.log --stderr /var/log/$RC_SVCNAME.log"
-
-depend() {
-    need net
-    after alsasound
-}
-
-start_pre() {
-    # Ensure network interface has an IP and default route before starting daemon
-    # This prevents aiosendspin from falling back to advertising 127.0.0.1 on boot
-    local timeout=300
-    while [ $timeout -gt 0 ]; do
-        if ip route | grep -q default; then
-            if python3 -c 'from aiosendspin.util import get_local_ip; import sys; sys.exit(0 if get_local_ip() else 1)' >/dev/null 2>&1; then
-                return 0
-            fi
-        fi
-        sleep 1
-        timeout=$((timeout - 1))
-    done
-    eerror "Timed out waiting for network connectivity and IP address"
-    return 1
-}
-```
-Make the script executable:
-```bash
-chmod +x /etc/init.d/sendspin
+```powershell
+.venv\Scripts\python.exe -u -m fleet deploy receiver --dry-run
+.venv\Scripts\python.exe -u -m fleet deploy receiver --yes
 ```
 
-#### B. Instance Configurations
-Create the Allo Boss config `/etc/conf.d/sendspin.boss`:
-```ini
-SENDSPIN_NAME="Kitchen Media Pi"
-SENDSPIN_ARGS="--audio-device 0 --port 8927 --id sendspin-boss"
-```
+The driver installs packages, uploads the payload, renders the Sendspin configs
+from [`zones.toml`](../zones.toml), syncs ROC ports while preserving tuned
+latency/FEC, creates the OpenRC symlinks, enables the services, restarts them and
+commits the overlay.
 
-Create the USB DAC config `/etc/conf.d/sendspin.usb`:
-```ini
-SENDSPIN_NAME="Deck Media Pi"
-SENDSPIN_ARGS="--audio-device 1 --port 8928 --id sendspin-usb"
-```
+**Why symlinks?** OpenRC's default process matching cannot distinguish two
+`python3 /usr/bin/sendspin` daemons. The base `sendspin` init script uses
+`supervisor="supervise-daemon"` and is linked as `sendspin.boss` and
+`sendspin.usb`; each instance reads `/etc/conf.d/sendspin.<zone>`. The `start_pre`
+hook waits up to 300 s for a default route and a non-loopback IP so mDNS never
+registers `127.0.0.1`.
 
-#### C. Create Symlinks for OpenRC Multiplexing
-Link the instance names to the base script:
-```bash
-ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.boss
-ln -sf /etc/init.d/sendspin /etc/init.d/sendspin.usb
-```
+### 7. Persist the Receiver with LBU
 
-#### D. Enable Services on Boot
-Add both instances to Alpine's `default` runlevel:
-```bash
-rc-update add sendspin.boss default
-rc-update add sendspin.usb default
-```
-
----
-
-### 7. Configure Backup & Persist Overlay (LBU)
-Because the init scripts are placed in `/etc/init.d/` (which is excluded by default from automated LBU backups), they **must be explicitly added to the LBU tracking list**.
+The deployer runs `lbu add` for every managed file and finishes with:
 
 ```bash
-# Add bin files & libraries
-lbu add /usr/bin/sendspin
-lbu add /usr/lib/python3.14/site-packages
+TMPDIR=/dev/shm lbu commit -d
+```
 
-# Add service configurations and scripts
+`/etc/init.d/` is excluded from LBU by default, so new init scripts must be added
+explicitly. The driver does this for all receiver services, configs, helper
+scripts and zone settings directories. To inspect or repeat manually:
+
+```bash
+lbu list
 lbu add /etc/init.d/sendspin
-lbu add /etc/init.d/sendspin.boss
-lbu add /etc/init.d/sendspin.usb
+lbu add /etc/conf.d/sendspin.boss
+TMPDIR=/dev/shm lbu commit -d
 ```
 
-Commit overlay changes to write the backup file (`localhost.apkovl.tar.gz`) to the boot partition:
-```bash
-lbu commit -d
-```
+A receiver change that is not committed is lost on reboot.
 
-### 8. USB DAC Connection Monitor (Auto Start/Stop)
-An Apple USB-C to 3.5mm DAC only registers its ALSA card (typically `card1`) when a physical 3.5mm audio cable is plugged into the headphone jack. To prevent the service from crashing or defaulting back to the Allo Boss DAC, a lightweight monitor daemon is deployed to `/usr/bin/monitor-usb-dac`.
+### 8. USB DAC Connection Monitor
 
-This monitor automatically detects physical cable plug/unplug events and starts or stops the `sendspin.usb` service dynamically.
-
-To configure and enable it:
-```bash
-# Uploaded script at /usr/bin/monitor-usb-dac
-# Uploaded OpenRC service script at /etc/init.d/monitor-usb-dac
-
-# Add service to start at boot
-rc-update add monitor-usb-dac default
-
-# Start the monitoring daemon
-rc-service monitor-usb-dac start
-
-# Persist files via LBU
-lbu add /usr/bin/monitor-usb-dac
-lbu add /etc/init.d/monitor-usb-dac
-lbu commit -d
-```
+The Apple USB-C DAC only registers as card 1 while a 3.5 mm cable is plugged in.
+`monitor-usb-dac` watches `/proc/asound/card1`, creates/removes the PipeWire USB
+sink and starts/stops `sendspin.usb` as the cable is connected or removed. The
+script and its OpenRC unit are uploaded by `fleet deploy receiver`; no manual
+installation is needed.
 
 ### 9. Beszel System Monitoring Agent
 A lightweight, static binary monitoring agent is deployed to `/usr/bin/beszel-agent` managed by OpenRC (`/etc/init.d/beszel-agent`).
@@ -320,7 +269,7 @@ lbu commit -d
 ## 📡 Low-Latency Bluetooth → PipeWire ROC Architecture (Dual-Pi)
 
 > [!NOTE]
-> Zone names, services, Sendspin ports and ROC ports are defined in [`zones.toml`](zones.toml). The concrete values repeated below document the current install; change `zones.toml` and redeploy rather than editing them by hand.
+> Zone names, services, Sendspin ports and ROC ports are defined in [`zones.toml`](../zones.toml). The concrete values repeated below document the current install; change `zones.toml` and redeploy rather than editing them by hand.
 
 To support remote Bluetooth Classic A2DP sources (phones, tablets, Google Nest Hub / Google Home) playing mixed with Sendspin out of either zone on `rack-media-player-pi` (`192.168.1.17`):
 
@@ -341,4 +290,8 @@ To support remote Bluetooth Classic A2DP sources (phones, tablets, Google Nest H
 * **Web UI:** `http://rasp-03.local:8080/` (pairing controls, live status, zone switching, latency/FEC presets).
 
 ### 3. Home Assistant Integration
-* Copy [ha/bluespin_roc_package.yaml](ha/bluespin_roc_package.yaml) to `/config/packages/bluespin_roc.yaml` (ensure `packages: !include_dir_named packages` is enabled in `configuration.yaml`) and add [ha/dashboard_card.yaml](ha/dashboard_card.yaml) to your dashboard for one-tap pairing, device management, zone selection, and live status.
+
+Use the HACS integration described in [`home-assistant.md`](home-assistant.md).
+Do **not** install the old YAML package: it is archived under
+[`archive/ha-yaml-package/`](archive/ha-yaml-package/) for history only and will
+duplicate entities if loaded alongside the integration.

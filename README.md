@@ -9,12 +9,11 @@ multi-room audio bridge: a diskless Alpine receiver with two independent
 Sendspin zones, and a Debian Bluetooth source that forwards any phone or tablet
 into those zones over ROC.
 
-> **Repository restructuring in progress.** Phases 1-4 have landed: host
-> tooling lives in `fleet/`, the receiver dashboard and boot payloads live in
-> `receiver/`, the source package lives in `source/`, and `zones.toml` drives
-> the zone matrix. Remaining work is documentation consolidation and CI cleanup
-> in `docs/RESTRUCTURE_PLAN.md`; `AGENTS.md` is the canonical guide for
-> contributors and agents.
+> **Repository layout:** host tooling lives in `fleet/`, the receiver dashboard
+> and boot payloads in `receiver/`, the source package in `source/`, and
+> `zones.toml` drives the zone matrix. The migration history is in
+> [`docs/RESTRUCTURE_PLAN.md`](docs/RESTRUCTURE_PLAN.md); `AGENTS.md` is the
+> canonical guide for contributors and agents.
 
 ## Roles
 
@@ -103,8 +102,9 @@ repository root in `custom_components/bluespin/`.
 
 Each source Pi becomes its own device with status, fault, audio level, zone /
 latency / FEC selectors, pairing buttons and a `custom:bluespin-card`. See
-[`ha/README.md`](ha/README.md) for the card, services and per-device
-automations. The older YAML package in `ha/` is deprecated and should not be
+[`docs/home-assistant.md`](docs/home-assistant.md) for the card, services and
+per-device automations. The older YAML package is archived under
+[`docs/archive/ha-yaml-package/`](docs/archive/ha-yaml-package/) and must not be
 installed alongside the integration.
 
 ## What is where
@@ -124,13 +124,21 @@ installed alongside the integration.
 | `custom_components/bluespin/` | Home Assistant integration (HACS custom repository) + Lovelace card |
 | `source/` | BlueSpin ROC source package (`bluespin_pi`), web UI, systemd unit, installer, tests and `pyproject.toml` |
 | `doctor.py`, `deploy_*.py` | Compatibility wrappers around `fleet` (old commands still work) |
-| `ha/` | Home Assistant user guide; deprecated YAML package retained for history |
-| `tests/` | Receiver dashboard, host tooling and HA API tests |
+| `tests/` | Receiver dashboard, fleet tooling, zones and HA API tests |
 | `AGENTS.md` | Canonical contributor/agent guide: constraints, repo map, workflow |
-| `WALKTHROUGH.md` | Full build/ops runbook, including the Alpine LBU quirks |
-| `docs/RESTRUCTURE_PLAN.md` | Layout migration plan, decisions and phase status |
-| `CODE_REVIEW.md` | Dated review with findings and remediation status |
+| `docs/` | Runbook, Home Assistant guide, architecture plan, historical review and archived YAML |
 | `assets/` | Project icons (`icon.png` for the README, `bluespin-icon.png` for larger use) |
+
+### Documentation
+
+| Document | Purpose |
+| --- | --- |
+| [`AGENTS.md`](AGENTS.md) | Canonical constraints, repo map and change workflow |
+| [`docs/WALKTHROUGH.md`](docs/WALKTHROUGH.md) | Build/ops runbook, including Alpine/LBU quirks |
+| [`docs/home-assistant.md`](docs/home-assistant.md) | HACS integration, card, services and automations |
+| [`docs/RESTRUCTURE_PLAN.md`](docs/RESTRUCTURE_PLAN.md) | Layout decisions and phase status |
+| [`docs/CODE_REVIEW.md`](docs/CODE_REVIEW.md) | Dated historical review and remediation status |
+| [`docs/plans/multi-device.md`](docs/plans/multi-device.md) | Historical HA multi-device design notes |
 
 ## Design notes
 
@@ -157,7 +165,7 @@ installed alongside the integration.
 ## Tests
 
 ```powershell
-.venv\Scripts\python.exe -m pytest        # receiver dashboard + host tools + HA API
+.venv\Scripts\python.exe -m pytest        # receiver, fleet, zones and HA API
 cd source; ..\.venv\Scripts\python.exe -m pytest
 .venv\Scripts\python.exe -m ruff check .
 ```

@@ -2,11 +2,12 @@
 
 Canonical working notes for anyone (human or agent) changing this repository.
 Read this before editing. It supersedes `GEMINI.md` (deleted) and is more current
-than `WALKTHROUGH.md` where they disagree.
+than `docs/WALKTHROUGH.md` where they disagree.
 
 **Precedence when documents conflict:** code and live configuration win, then
-this file, then `README.md`, then `WALKTHROUGH.md`. `CODE_REVIEW.md` and the
-files under `ha/` marked historical are snapshots, not current instructions.
+this file, then `README.md`, then `docs/WALKTHROUGH.md`. `docs/CODE_REVIEW.md`,
+`docs/plans/` and `docs/archive/` are historical snapshots, not current
+instructions.
 
 ## 1. What this project is
 
@@ -86,11 +87,11 @@ live in **`zones.toml`**. Edit that file, run the tests, and deploy:
 | `custom_components/bluespin/` | HA integration + card (HACS requires this exact path) | HA entities, services, discovery, card |
 | `tests/` | Receiver dashboard, host-tool and HA API tests | — |
 | `source/tests/` | Source package tests | — |
-| `ha/README.md` | Current HA user guide | HA user-facing docs |
-| `ha/bluespin_roc_package.yaml`, `ha/dashboard_card.yaml` | Deprecated single-device YAML package (superseded by the integration) | Do not extend; archive/remove per §12 |
-| `ha/MULTI_DEVICE_PLAN.md` | Historical multi-device design notes | Rarely; keep as history |
-| `WALKTHROUGH.md` | Build/ops runbook and Alpine quirks | Deep operational detail |
-| `CODE_REVIEW.md` | Dated review + remediation status (§11) | History only |
+| `docs/home-assistant.md` | Current HA user guide (integration, card, services) | HA user-facing docs |
+| `docs/plans/multi-device.md` | Historical multi-device design notes | Rarely; keep as history |
+| `docs/archive/ha-yaml-package/` | Deprecated YAML package + warning | Do not install or extend |
+| `docs/WALKTHROUGH.md` | Build/ops runbook and Alpine quirks | Deep operational detail |
+| `docs/CODE_REVIEW.md` | Dated review + remediation status (§11) | History only |
 | `README.md`, `AGENTS.md`, `LICENSE`, `assets/` | Front door, agent context, licence, icons | Docs/branding |
 
 ## 5. Commands
@@ -222,12 +223,13 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
    `/etc/init.d/*`), then `lbu commit -d`. A deploy that is not committed is
    lost on reboot.
 7. **Update docs in the same change** when paths, commands, ports, or behaviour
-   change: `README.md`, this file, `WALKTHROUGH.md`, `ha/README.md`,
-   `source/README.md` as applicable.
+   change: `README.md`, this file, `docs/WALKTHROUGH.md`,
+   `docs/home-assistant.md`, `source/README.md` as applicable.
 
 ## 9. Testing and CI
 
-- Root suite (`tests/`): dashboard parsing/API, host tooling, HA API client.
+- Root suite (`tests/`): dashboard parsing/API, fleet CLI, zone consistency,
+  Markdown links, HA API client.
 - Source suite (`source/tests/`): config resolution, ROC sink rendering,
   level metering, pairing window, aiohttp endpoints. PipeWire/BlueZ are stubbed.
 - No test may require a Raspberry Pi, network access, or installed HA.
@@ -246,10 +248,10 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 - Do not claim behaviour you have not verified in code or on hardware. If
   something is planned, label it planned.
 - One canonical explanation per topic: wiring/ports here and in `README.md`,
-  deep runbook steps in `WALKTHROUGH.md`, HA usage in `ha/README.md`, source
-  configuration in `source/README.md`.
-- `CODE_REVIEW.md` is a dated snapshot. Its §11 records the remediation status;
-  do not treat older sections as open work without checking the code.
+  deep runbook steps in `docs/WALKTHROUGH.md`, HA usage in
+  `docs/home-assistant.md`, source configuration in `source/README.md`.
+- `docs/CODE_REVIEW.md` is a dated snapshot. Its §11 records the remediation
+  status; do not treat older sections as open work without checking the code.
 - Branding assets live in `assets/` (`icon.png` for README/UI, larger
   `bluespin-icon.png` for store/social use).
 
@@ -269,35 +271,27 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 - A dashboard deploy that forgets `/usr/share/pi-dashboard/dashboard.html`
   passes the syntax check but the service exits on import; the health check
   catches it and rolls back.
-- The HA `rest:` YAML package is deprecated; installing it alongside the
-  integration creates duplicate entities. Remove it per `ha/README.md`.
-- `WALKTHROUGH.md` still contains the old YAML-package HA instructions in its
-  final section; `ha/README.md` is authoritative. This is scheduled for cleanup.
+- The HA `rest:` YAML package is deprecated and archived under
+  `docs/archive/ha-yaml-package/`; installing it alongside the integration
+  creates duplicate entities. Remove it per `docs/home-assistant.md`.
 
 ## 12. Planned restructure
 
 A multi-phase restructure is tracked in
 [`docs/RESTRUCTURE_PLAN.md`](docs/RESTRUCTURE_PLAN.md).
 
-**Landed so far:**
+**All phases landed:**
 
-- Phase 1: host tooling moved into `fleet/` with a `python -m fleet` CLI; root
-  `doctor.py` and `deploy_*.py` are compatibility wrappers;
-  `fleet/deploy/beszel.py` now uses the shared SSH layer.
-- Phase 2: `receiver/` contains the dashboard, its template, and the real
-  `system/` payload tree; the receiver and dashboard drivers upload files
-  instead of writing heredocs.
-- Phase 3: `bt_source/` is now `source/`; CI, pytest paths, secrets and docs
-  follow the new name. Package/CLI names stayed `bluespin_pi` and
-  `bluespin-pi`.
-- Phase 4: `zones.toml` is the single zone matrix; receiver config/dashboard
-  payloads and source presets are rendered from it, with consistency tests.
+- `fleet/` host package + `python -m fleet` CLI; root `doctor.py` and
+  `deploy_*.py` remain supported aliases.
+- `receiver/` contains the dashboard, its template and the real `system/`
+  payload tree.
+- `source/` is the former `bt_source/`; package/CLI names stayed `bluespin_pi`
+  and `bluespin-pi`.
+- `zones.toml` is the single zone matrix, with consistency tests.
+- Documentation lives under `docs/`, including the archived HA YAML package.
+- CI has separate receiver+fleet, integration and source jobs; a Markdown link
+  test guards the docs.
 
-Still planned:
-
-- `tests/{receiver,source,fleet,integration}/` regrouping,
-- `docs/` consolidation (WALKTHROUGH, HA guide, historical review),
-- CI cleanup and final path/link checks.
-
-Until then, use the paths in §4. Update this file in the same change that moves
-code.
+The remaining work is hardware verification (deploy/check-only and reboot
+smoke tests). Update this file in the same change that moves code.

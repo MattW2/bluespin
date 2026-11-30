@@ -1,6 +1,9 @@
 # Multi-device Home Assistant plan (BlueSpin source Pis)
 
-Status: **phases 0-3 implemented** (2026-11-29) and documented in `ha/README.md`;
+> **Historical planning document.** The integration is implemented; current
+> usage lives in [`../home-assistant.md`](../home-assistant.md).
+
+Status: **phases 0-3 implemented** (2026-11-29) and documented in `docs/home-assistant.md`;
 phase 5 (more receiver zones) is still future work. The integration lives in
 `custom_components/bluespin/` so HACS can install it from this repository.
 
@@ -12,14 +15,14 @@ own dashboard card**, discoverable without hand-editing YAML per Pi.
 
 ## 1. Why the current setup is single-device
 
-`ha/bluespin_roc_package.yaml` is a package built around one Pi:
+`docs/archive/ha-yaml-package/bluespin_roc_package.yaml` is a package built around one Pi:
 
 | Limitation | Where |
 | --- | --- |
 | One REST poll target | `resource: !secret bluespin_source_url` (line 16) |
 | Fixed `unique_id`s on every template entity (`bluespin_roc_status`, `bluespin_roc_fault`, `bluespin_roc_button_*`, ...) | whole file |
 | Commands derive their URL from that one status sensor | `state_attr('sensor.bluespin_roc_status', 'ip_address')` in every `rest_command` |
-| Card lists fixed entity IDs | `ha/dashboard_card.yaml` |
+| Card lists fixed entity IDs | `docs/archive/ha-yaml-package/dashboard_card.yaml` |
 | No device registry entry, so entities are not grouped under a device in the UI | — |
 | No discovery: a new Pi needs a new secret, a new package, and unique naming by hand | — |
 
@@ -138,7 +141,7 @@ or `auto-entities` filtered by `integration: bluespin` + `device:`.
 | **1. Integration, read-only** ✅ | manifest, config flow (manual + zeroconf), coordinator, sensor/binary_sensor, diagnostics, device registry | Two Pis added as two devices; entity IDs prefixed by name; restart HA keeps IDs; powering a Pi off makes entities unavailable | 1 d |
 | **2. Controls** ✅ | select/switch/button, device-targeted services, zone-conflict check, fault entity | Each card controls only its own Pi; zone switch changes that Pi's `roc_target_zone`; unavailable Pi rejects calls cleanly | 1 d |
 | **3. Card** ✅ | `bluespin-card.js`, sample dashboard, `hacs.json` | Two cards side by side, identical markup, no hardcoded entity IDs | 0.5 d |
-| **4. Docs + migration** ✅ | `ha/README.md`, deprecate the YAML package, automations per device (close pairing when a device connects, notify on fault) | A fresh HA can add both Pis from the UI in under 5 minutes | 0.5 d |
+| **4. Docs + migration** ✅ | `docs/home-assistant.md`, deprecate the YAML package, automations per device (close pairing when a device connects, notify on fault) | A fresh HA can add both Pis from the UI in under 5 minutes | 0.5 d |
 | **5. Beyond two zones** (only if >2 sources) | Receiver-side zone registry (ports + ALSA target per zone), new `zone_*` instances, source `ZONE_PRESETS` grown to match | A third source Pi targets its own zone without touching the other two | 1–2 d |
 
 Phases 0–1 are independent of the receiver; phase 5 is only needed when the
@@ -172,7 +175,7 @@ bridge, not the destination.
    config flow can offer "replace existing entry for this host".
 4. **Zone collisions**: two source Pis sending into one ROC zone corrupt audio.
    The integration warns; the receiver dashboard already lists zone keys.
-5. **YAML migration**: users must delete `ha/bluespin_roc_package.yaml` and its
+5. **YAML migration**: users must delete `docs/archive/ha-yaml-package/bluespin_roc_package.yaml` and its
    old entities before adding the integration, or they will see duplicate
    sensors. Phase 4 ships a one-page migration note.
 6. **HACS**: keep the integration importable both via copy (`custom_components/`)
@@ -183,5 +186,5 @@ bridge, not the destination.
 - Adding a second source Pi needs no YAML edits and no restarts.
 - Each Pi shows one device with a status/fault/level card in HA.
 - Controlling one device from its card never touches the other.
-- `README.md` / `ha/README.md` explain discovery, the zone-per-Pi rule, and the
+- `README.md` / `docs/home-assistant.md` explain discovery, the zone-per-Pi rule, and the
   legacy-package migration.
