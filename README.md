@@ -49,7 +49,9 @@ Secrets live outside git:
   `PI_SSH_KEY`, `DASHBOARD_PORT`, `BESZEL_*`.
 - `source/deploy/secrets.env` – source: copy
   `source/deploy/secrets.env.example`; `PI_HOST`, `PI_USER`,
-  `PI_PASSWORD`/`PI_SSH_KEY` plus `BLUESPIN_*`.
+  `PI_PASSWORD`/`PI_SSH_KEY` plus `BLUESPIN_*`. For multiple source Pis, keep
+  one file per Pi (`secrets.rasp-03.env`, `secrets.rasp-04.env`, …) and select
+  it with `--env-file`.
 
 Common commands (canonical `fleet` CLI):
 
@@ -57,6 +59,7 @@ Common commands (canonical `fleet` CLI):
 .venv\Scripts\python.exe -m fleet doctor status           # receiver overview
 .venv\Scripts\python.exe -m fleet doctor source-status    # source overview
 .venv\Scripts\python.exe -m fleet deploy source --yes     # deploy the Bluetooth source
+.venv\Scripts\python.exe -m fleet deploy source --env-file source\deploy\secrets.rasp-04.env --yes
 .venv\Scripts\python.exe -m fleet deploy dashboard --yes  # deploy the receiver dashboard
 ```
 

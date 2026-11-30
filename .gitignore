@@ -1,6 +1,7 @@
 secrets.json
 .env
 source/deploy/secrets.env
+source/deploy/secrets.*.env
 __pycache__/
 *.pyc
 *.log

@@ -112,6 +112,7 @@ cd source; ..\.venv\Scripts\python.exe -m pytest; ..\.venv\Scripts\python.exe -m
 
 # Deploy (canonical)
 .venv\Scripts\python.exe -u -m fleet deploy source --dry-run    # then --yes
+.venv\Scripts\python.exe -u -m fleet deploy source --env-file source\deploy\secrets.rasp-04.env
 .venv\Scripts\python.exe -u -m fleet deploy dashboard --check-only
 .venv\Scripts\python.exe -u -m fleet deploy receiver            # new SD card only
 .venv\Scripts\python.exe -u -m fleet deploy beszel --yes
@@ -119,6 +120,7 @@ cd source; ..\.venv\Scripts\python.exe -m pytest; ..\.venv\Scripts\python.exe -m
 # Diagnose
 .venv\Scripts\python.exe -m fleet doctor status
 .venv\Scripts\python.exe -m fleet doctor source-status
+.venv\Scripts\python.exe -m fleet doctor source-status --env-file source\deploy\secrets.rasp-04.env
 
 # Compatibility wrappers (still supported)
 .venv\Scripts\python.exe -u deploy_bt_source.py --dry-run
@@ -134,7 +136,9 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 - Receiver: `secrets.json` → `PI_IP`, `PI_USERNAME`, `PI_PASSWORD`, optional
   `PI_SSH_KEY`, `DASHBOARD_PORT`, `BESZEL_*`.
 - Source: `source/deploy/secrets.env` → `PI_HOST`, `PI_PORT`, `PI_USER`,
-  `PI_PASSWORD`/`PI_SSH_KEY`, plus `BLUESPIN_*`.
+  `PI_PASSWORD`/`PI_SSH_KEY`, plus `BLUESPIN_*`. For multiple Pis, keep one
+  file per Pi and pass `--env-file` to `fleet deploy source` and
+  `fleet doctor source-*`.
 - Both are gitignored. Never commit, print, log, or put a password on a command
   line (`ps` leaks it). `fleet/pi.py` feeds `sudo -S` over stdin for this reason.
 - Host keys are pinned TOFU in `known_hosts`; do not reintroduce

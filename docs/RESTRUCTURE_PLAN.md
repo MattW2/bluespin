@@ -214,7 +214,7 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
       `working-directory`, `pytest.ini`, `.gitignore`, docs and HA references.
 - [x] Keep `/opt/bluespin`, `/etc/bluespin`, `bluespin_pi`, `bluespin-pi` and
       the root `deploy_bt_source.py` wrapper name unchanged.
-- **Acceptance:** root pytest (89 tests) and ruff pass; `cd source && pytest`
+- **Acceptance:** root pytest (93 tests) and ruff pass; `cd source && pytest`
       passes. A live `--check-only` deploy remains for the next hardware
       session.
 
@@ -236,7 +236,7 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
   overwrite tuned latency/FEC; only the defaults generated on a fresh install
   come from `zones.toml`.
 - **Acceptance:** changing a port in `zones.toml` reaches both deploy paths;
-  89 tests and ruff pass.
+  93 tests and ruff pass.
 
 ### Phase 5 — Documentation — **landed**
 
@@ -322,3 +322,4 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
 | 2026-11-29 | Phase 4: `zones.toml` + `fleet/zones.py`; receiver config/dashboard and source presets rendered; consistency tests added. |
 | 2026-11-29 | Phase 5: docs moved to `docs/`, runbook deduped, HA YAML archived, historical banners added. |
 | 2026-11-29 | Phase 6: CI split into three jobs, Markdown link test added, wrappers kept as aliases, caches removed. |
+| 2026-11-30 | Added `--env-file` to `fleet deploy source` and `fleet doctor source-*` for per-Pi secrets, with tests and docs. |

@@ -8,6 +8,7 @@ system configuration with scripts/install.sh, and reports service health.
     python -m fleet deploy source                # full deploy
     python -m fleet deploy source --dry-run      # show the remote mutations only
     python -m fleet deploy source --check-only   # skip upload/install, just report
+    python -m fleet deploy source --env-file source/deploy/secrets.rasp-04.env
 """
 
 from __future__ import annotations
@@ -98,15 +99,27 @@ def report(client, cfg: dict) -> None:
     )
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     pc.add_fleet_args(parser)
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help="Source secrets env file (default: source/deploy/secrets.env)",
+    )
     parser.add_argument("--check-only", action="store_true",
                         help="report service health without uploading or installing")
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
 
     try:
-        cfg = pc.apply_fleet_args(pc.source_config(), args)
+        cfg = pc.apply_fleet_args(
+            pc.source_config(args.env_file or pc.SOURCE_ENV), args
+        )
     except pc.PiError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

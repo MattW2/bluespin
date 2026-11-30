@@ -16,9 +16,15 @@ From the repository root:
 .venv\Scripts\python.exe -m fleet deploy source --yes
 ```
 
+With multiple source Pis, keep one env file per Pi and select it explicitly:
+
+```powershell
+.venv\Scripts\python.exe -m fleet deploy source --env-file source/deploy/secrets.rasp-04.env --yes
+```
+
 `deploy_bt_source.py` and `deploy/deploy.sh` remain as wrappers around that
 driver. Connection settings come from `deploy/secrets.env` (copy
-`deploy/secrets.env.example`):
+`deploy/secrets.env.example`) or the file passed to `--env-file`:
 
 | Key | Meaning |
 | --- | --- |

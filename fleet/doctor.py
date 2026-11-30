@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import shlex
 import sys
+from pathlib import Path
 
 from . import pi as pc
 
@@ -308,6 +309,15 @@ def cmd_source_logs(client, args) -> None:
            check=False, mutating=False)
 
 
+def _add_source_env_arg(parser: argparse.ArgumentParser, *, suppress: bool = False) -> None:
+    parser.add_argument(
+        "--env-file",
+        type=Path,
+        default=argparse.SUPPRESS if suppress else None,
+        help="Source secrets env file (default: source/deploy/secrets.env)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fleet doctor",
@@ -316,6 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=__doc__,
     )
     pc.add_fleet_args(parser)
+    _add_source_env_arg(parser)
     sub = parser.add_subparsers(dest="command", required=True)
 
     for name, func, help_text in (
@@ -329,6 +340,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("source-status", cmd_source_status, "Bluetooth source Pi overview"),
     ):
         sp = sub.add_parser(name, help=help_text)
+        if name == "source-status":
+            _add_source_env_arg(sp, suppress=True)
         sp.set_defaults(func=func)
 
     sp = sub.add_parser("logs", help="tail a receiver service log")
@@ -355,6 +368,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_commit)
 
     sp = sub.add_parser("source-logs", help="tail the source Pi journal")
+    _add_source_env_arg(sp, suppress=True)
     sp.add_argument("--lines", type=int, default=60)
     sp.set_defaults(func=cmd_source_logs)
 
@@ -365,7 +379,10 @@ def main() -> int:
     args = build_parser().parse_args()
     source_mode = args.command in ("source-status", "source-logs")
     try:
-        cfg = pc.source_config() if source_mode else pc.receiver_config()
+        if source_mode:
+            cfg = pc.source_config(getattr(args, "env_file", None) or pc.SOURCE_ENV)
+        else:
+            cfg = pc.receiver_config()
         cfg = pc.apply_fleet_args(cfg, args)
         args.cfg = cfg
         client = pc.connect(cfg)
