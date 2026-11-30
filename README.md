@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" alt="BlueSpin logo" width="128" height="128">
+</p>
+
 # Raspberry Pi Sendspin
 
 Multi-room audio over a Raspberry Pi 3B, split into two halves:
