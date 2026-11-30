@@ -1,0 +1,264 @@
+# AGENTS.md — BlueSpin / Raspberry Pi Sendspin
+
+Canonical working notes for anyone (human or agent) changing this repository.
+Read this before editing. It supersedes `GEMINI.md` (deleted) and is more current
+than `WALKTHROUGH.md` where they disagree.
+
+**Precedence when documents conflict:** code and live configuration win, then
+this file, then `README.md`, then `WALKTHROUGH.md`. `CODE_REVIEW.md` and the
+files under `ha/` marked historical are snapshots, not current instructions.
+
+## 1. What this project is
+
+One repository, four deployables:
+
+| Deployable | Runs on | Entry point | Purpose |
+| --- | --- | --- | --- |
+| Receiver stack | Alpine Pi 3B (diskless, RAM) | `deploy_services.py` (bootstrap), `deploy_dashboard.py` | Two Sendspin zones behind PipeWire, plus ROC network receivers and a status/control dashboard |
+| Source stack | Debian 13 Pi (`rasp-03`) | `deploy_bt_source.py` | Bluetooth A2DP sink → PipeWire → ROC sender, with its own web UI |
+| Home Assistant integration | Home Assistant | `custom_components/bluespin/` | HACS integration + `custom:bluespin-card` for every source Pi |
+| Host tooling | Windows/Linux workstation | `pi_common.py`, `doctor.py`, `deploy_*.py` | SSH, provisioning, diagnostics shared by all of the above |
+
+BlueSpin is the umbrella name: the source package is `bluespin_pi`, the HA
+domain is `bluespin`, the product name is **BlueSpin ROC**.
+
+## 2. Topology
+
+```
+phone ──A2DP──> source Pi (BlueSpin) ──ROC/UDP──> receiver Pi
+                                                    ├─ ALSA ─> Boss DAC   (kitchen)
+                                                    └─ ALSA ─> USB DAC    (deck)
+
+Music Assistant ──mDNS/sendspin──> both receiver zones directly
+Home Assistant ──mDNS _bluespin._tcp / HTTP :8080──> source Pi
+```
+
+## 3. Canonical facts
+
+| Thing | Kitchen | Deck |
+| --- | --- | --- |
+| Receiver zone | `zone_kitchen` | `zone_deck` |
+| ALSA hardware | Boss DAC, card 0 | Apple USB-C DAC, card 1 |
+| Sendspin port / id | `8927` / `sendspin-boss` | `8928` / `sendspin-usb` |
+| Sendspin name | `Kitchen Media Pi` | `Deck Media Pi` |
+| OpenRC service | `sendspin.boss` | `sendspin.usb` |
+| ROC UDP ports (source/repair/control) | `10001/10002/10003` | `10011/10012/10013` |
+
+Other fixed values:
+
+- Receiver host: `192.168.1.17` (`rack-media-player-pi`), dashboard on port 80.
+- Source host: `rasp-03.local` / `192.168.1.187`, web UI on port 8080.
+- Source runtime dir: `/opt/bluespin`; env file `/etc/bluespin/bluespin.env` (0600).
+- HA integration domain: `bluespin`; mDNS service `_bluespin._tcp`; card URL
+  `/bluespin/bluespin-card.js`.
+- ROC FEC: `disable` on wired Ethernet, `rs8m` on Wi-Fi. `ldpc` is not built
+  into the packaged ROC tools and must not be offered.
+
+Changing a zone/port means changing **all** of: `dashboard_server.py`,
+`deploy_services.py`, `bt_source/bluespin_pi/config.py`,
+`bt_source/scripts/install.sh`, `bt_source/deploy/secrets.env.example`, and the
+HA docs. A `zones.toml` single source of truth is planned (see §12).
+
+## 4. Repository map (current)
+
+| Path | What belongs here | Change here when… |
+| --- | --- | --- |
+| `dashboard_server.py` | Receiver HTTP server, status collection, ROC config writes, embedded UI | Adding receiver metrics, endpoints, dashboard controls |
+| `deploy_services.py` | From-scratch receiver provisioning: packages, ALSA/PipeWire/WirePlumber, `roc-receivers`, multiplexed Sendspin, USB monitor, LBU | Changing what the receiver runs at boot |
+| `deploy_dashboard.py` | Dashboard deployment with syntax gate, health check, rollback, log cap | Changing dashboard deployment only |
+| `deploy_beszel.py` | Beszel agent install/config on the receiver | Monitoring changes |
+| `deploy_bt_source.py` | Source deployment: upload `bt_source/`, write env, run `install.sh` | Source provisioning |
+| `doctor.py` | Read-only diagnostics and guarded maintenance (`status`, `source-status`, `logs`, `lbu`, `audio`, `roc`, `ports`, `clean`, `restart`, `commit`, …) | Adding diagnostics; prefer extending this over new one-off scripts |
+| `pi_common.py` | Shared SSH/SFTP, secrets, host-key pinning, timeouts, dry-run | All host tooling changes |
+| `bt_source/bluespin_pi/` | Source runtime (`app`, `config`, `bluetooth_manager`, `roc_transport`, `level_monitor`, `web_ui`, `templates/`) | Source behaviour |
+| `bt_source/scripts/install.sh` | BlueZ/PipeWire/systemd/Avahi setup on the source Pi | Source OS-level setup |
+| `bt_source/systemd/bluespin.service` | Source systemd unit (`/opt/bluespin/venv/bin/python -m bluespin_pi`) | Source service definition |
+| `bt_source/deploy/` | `secrets.env.example`, thin `deploy.sh` / `deploy.ps1` wrappers | Source credentials/deploy wrappers |
+| `custom_components/bluespin/` | HA integration + card (HACS requires this exact path) | HA entities, services, discovery, card |
+| `tests/` | Receiver dashboard, host-tool and HA API tests | — |
+| `bt_source/tests/` | Source package tests | — |
+| `ha/README.md` | Current HA user guide | HA user-facing docs |
+| `ha/bluespin_roc_package.yaml`, `ha/dashboard_card.yaml` | Deprecated single-device YAML package (superseded by the integration) | Do not extend; archive/remove per §12 |
+| `ha/MULTI_DEVICE_PLAN.md` | Historical multi-device design notes | Rarely; keep as history |
+| `WALKTHROUGH.md` | Build/ops runbook and Alpine quirks | Deep operational detail |
+| `CODE_REVIEW.md` | Dated review + remediation status (§11) | History only |
+| `README.md`, `AGENTS.md`, `LICENSE`, `assets/` | Front door, agent context, licence, icons | Docs/branding |
+
+## 5. Commands
+
+All host commands use the project virtualenv. Add `-u` for long-running deploys
+so output streams.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+
+# Tests and lint (repo root)
+.venv\Scripts\python.exe -m pytest
+.venv\Scripts\python.exe -m ruff check .
+
+# Source package (separate pytest config)
+cd bt_source; ..\.venv\Scripts\python.exe -m pytest; ..\.venv\Scripts\python.exe -m ruff check .
+
+# Deploy
+.venv\Scripts\python.exe -u deploy_bt_source.py --dry-run   # then --yes
+.venv\Scripts\python.exe -u deploy_dashboard.py --check-only # then --yes
+.venv\Scripts\python.exe -u deploy_services.py               # new SD card only
+.venv\Scripts\python.exe -u deploy_beszel.py --yes
+
+# Diagnose
+.venv\Scripts\python.exe doctor.py status
+.venv\Scripts\python.exe doctor.py source-status
+```
+
+CI (`.github/workflows/ci.yml`) runs ruff, `py_compile`/`compileall`, and both
+pytest trees. Tests must pass on Windows: anything touching PipeWire, BlueZ,
+ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
+
+## 6. Secrets
+
+- Receiver: `secrets.json` → `PI_IP`, `PI_USERNAME`, `PI_PASSWORD`, optional
+  `PI_SSH_KEY`, `DASHBOARD_PORT`, `BESZEL_*`.
+- Source: `bt_source/deploy/secrets.env` → `PI_HOST`, `PI_PORT`, `PI_USER`,
+  `PI_PASSWORD`/`PI_SSH_KEY`, plus `BLUESPIN_*`.
+- Both are gitignored. Never commit, print, log, or put a password on a command
+  line (`ps` leaks it). `pi_common.py` feeds `sudo -S` over stdin for this reason.
+- Host keys are pinned TOFU in `known_hosts`; do not reintroduce
+  `AutoAddPolicy`.
+- Only `BLUESPIN_*` keys are shipped to the source Pi.
+
+## 7. Hard constraints
+
+### Receiver (Alpine, diskless)
+
+- The root filesystem is a tmpfs. Anything written to `/etc`, `/usr`, or `/var`
+  is lost on reboot unless persisted with `lbu`.
+- `lbu` excludes `/etc/init.d/` by default. Every new OpenRC script needs an
+  explicit `lbu add /etc/init.d/<name>` **and** a `lbu commit -d`.
+- Run `lbu commit` with `TMPDIR=/dev/shm` so the archive is not built in RAM-starved
+  `/tmp`; the deploy scripts already do this.
+- Multiple Sendspin instances must use OpenRC `supervise-daemon` (plain
+  `start-stop-daemon` confuses the shared Python process) and the
+  `start_pre()` default-route/IP wait; without it mDNS can advertise `127.0.0.1`.
+- The Apple USB-C DAC only registers as card 1 while a 3.5 mm cable is plugged
+  in. `monitor-usb-dac` owns starting/stopping `sendspin.usb`; do not remove it.
+- Prefer precompiled Alpine packages (`py3-*`); no compiler toolchain or swap on
+  the Pi. Keep the APK cache on the SD card.
+- `/var/log/*.log` lives on tmpfs. Bounded tails and the
+  `/etc/periodic/15min/cap-audio-logs` cron are load-bearing; never add unbounded
+  log readers or unbounded logs.
+- Config writes that survive a crash must be atomic (`.tmp` + `os.replace`) and
+  keep a backup. ROC config changes restart `roc-receivers` and drop both zones
+  for ~1 s; identical requests must be a no-op.
+- Receiver owns ROC latency. Do not set `node.latency` on the source's PipeWire
+  sink as well — it buffers the delay twice.
+
+### Source (Debian)
+
+- `bluespin.service` runs as a non-root user with `XDG_RUNTIME_DIR` and PipeWire
+  user services; BlueZ runs system-wide.
+- Pairing is gated by the app's time-boxed window (`BLUESPIN_PAIRING_WINDOW_S`,
+  default 120 s); no permanent discoverable/pairable mode.
+- BlueZ class `0x200414` and `NoInputNoOutput` ("Just Works") are intentional.
+- FEC/latency presets are resolved from the uplink unless pinned; the source
+  pushes only ROC settings to the receiver's `/api/roc/config`.
+- Settings changed in the web UI are persisted atomically to
+  `/var/lib/bluespin/settings.json` and override env on next start.
+
+### Network and security
+
+- Both HTTP control planes are unauthenticated by design and trusted-LAN only
+  (`0.0.0.0:80` receiver, `0.0.0.0:8080` source). Never expose them to the
+  internet; do not add auth without an explicit decision.
+- Do not hardcode new IPs in the HA integration; use discovery, the configured
+  entry host, or mDNS. The YAML package's hardcoded IPs are historical.
+- All remote mutations go through `pi_common.py`: host-key pinning, timeouts,
+  exit-code checks, `--dry-run` support, LF normalization.
+
+### Repository hygiene
+
+- `.gitattributes` forces LF for `*.sh`, `*.service`, `*.conf`, `*.py`; keep it
+  that way. Uploads normalize line endings too.
+- Exclude `__pycache__` from every upload and commit.
+- `custom_components/bluespin/` must stay at the repository root (HACS custom
+  repository layout). Do not move it under another folder.
+- Keep the package name `bluespin_pi` and command `bluespin-pi` stable; the Pi's
+  systemd unit and install paths depend on them.
+
+## 8. Change workflow
+
+1. **Read the relevant code and current docs.** If a doc claim looks wrong,
+   verify against code before propagating it.
+2. **Make the smallest coherent change.** Prefer extending `doctor.py` or
+   `pi_common.py` over a new one-off script.
+3. **Run both test suites and ruff** (see §5).
+4. **Deploy with a dry run first**, then `--yes`; use `--check-only` where the
+   driver supports it. Watch exit codes — the shared layer makes them fatal.
+5. **Smoke-test on the Pi.** Receiver: dashboard `/api/health`, both zones
+   playing, `doctor.py status`. Source: `doctor.py source-status`, pair a phone,
+   audio reaches the target zone.
+6. **Persist receiver changes:** `lbu add` new files (especially
+   `/etc/init.d/*`), then `lbu commit -d`. A deploy that is not committed is
+   lost on reboot.
+7. **Update docs in the same change** when paths, commands, ports, or behaviour
+   change: `README.md`, this file, `WALKTHROUGH.md`, `ha/README.md`,
+   `bt_source/README.md` as applicable.
+
+## 9. Testing and CI
+
+- Root suite (`tests/`): dashboard parsing/API, host tooling, HA API client.
+- Source suite (`bt_source/tests/`): config resolution, ROC sink rendering,
+  level metering, pairing window, aiohttp endpoints. PipeWire/BlueZ are stubbed.
+- No test may require a Raspberry Pi, network access, or installed HA.
+- New receiver endpoints and ROC/config writers need tests; new source
+  pure functions need tests. `dashboard_server.py` and `roc_transport.py` are
+  the highest-risk untested areas — add coverage when touching them.
+- Ruff configs: root `ruff.toml`, source `bt_source/pyproject.toml`. Both must
+  pass.
+
+## 10. Documentation rules
+
+- Write for the next person who has never seen the Pi. Include the *why* for
+  hardware quirks, not just the command.
+- Use relative links and relative paths; never absolute `file:///C:/...` links.
+- Do not claim behaviour you have not verified in code or on hardware. If
+  something is planned, label it planned.
+- One canonical explanation per topic: wiring/ports here and in `README.md`,
+  deep runbook steps in `WALKTHROUGH.md`, HA usage in `ha/README.md`, source
+  configuration in `bt_source/README.md`.
+- `CODE_REVIEW.md` is a dated snapshot. Its §11 records the remediation status;
+  do not treat older sections as open work without checking the code.
+- Branding assets live in `assets/` (`icon.png` for README/UI, larger
+  `bluespin-icon.png` for store/social use).
+
+## 11. Known pitfalls
+
+- A fresh receiver deploy that starts `sendspin` before DHCP completes
+  advertises loopback and disappears from Music Assistant — the `start_pre`
+  gate exists for this.
+- An unplugged Apple DAC makes `sendspin.usb` fail to bind; it is not a code bug.
+- `lbu commit` can fail silently if `/tmp` is full; use `TMPDIR=/dev/shm`.
+- Applying ROC settings restarts `roc-receivers`; avoid doing it mid-listening
+  test unless a ~1 s dropout is acceptable.
+- Killing a ROC sink can leave a stale `roc_sink` PipeWire node; the source's
+  reconciler destroys leftovers, but check `pw-dump` if audio routes nowhere.
+- The source's audio level meter uses `pw-record` with `stream.capture.sink=true`;
+  removing that flag silently returns 0 %.
+- The HA `rest:` YAML package is deprecated; installing it alongside the
+  integration creates duplicate entities. Remove it per `ha/README.md`.
+- `WALKTHROUGH.md` still contains the old YAML-package HA instructions in its
+  final section; `ha/README.md` is authoritative. This is scheduled for cleanup.
+
+## 12. Planned restructure
+
+A multi-phase restructure is proposed in
+[`docs/RESTRUCTURE_PLAN.md`](docs/RESTRUCTURE_PLAN.md). When it lands, expect:
+
+- `receiver/` (dashboard, templates, real `system/` config tree),
+- `source/` (renamed from `bt_source/`),
+- `fleet/` (host-side package + `python -m fleet` CLI; thin root wrappers),
+- `tests/{receiver,source,fleet,integration}/`,
+- `docs/` for long-form documentation, and `AGENTS.md` at the root.
+
+Until then, use the paths in §4. Update this file in the same change that moves
+code.

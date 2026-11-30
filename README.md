@@ -4,12 +4,23 @@
 
 # Raspberry Pi Sendspin
 
-Multi-room audio over a Raspberry Pi 3B, split into two halves:
+**BlueSpin** turns Raspberry Pis into a multi-room audio bridge: a diskless
+Alpine receiver with two independent Sendspin zones, and a Debian Bluetooth
+source that forwards any phone or tablet into those zones over ROC.
+
+> **Repository restructuring in progress.** The layout below is the current
+> `main`. `docs/RESTRUCTURE_PLAN.md` describes the planned move to
+> `receiver/`, `source/` and `fleet/`; `AGENTS.md` is the canonical guide for
+> contributors and agents in the meantime.
+
+## Roles
 
 | Role | Hardware | Software | Purpose |
 | --- | --- | --- | --- |
 | **Receiver** | Pi 3B, diskless Alpine Linux, Allo Boss DAC (kitchen) + Apple USB-C DAC (deck) | `sendspin` daemons behind PipeWire, served by `roc-receivers` | Two independent Music Assistant zones: `zone_kitchen` (:8927) and `zone_deck` (:8928) |
 | **Source** | Pi (`rasp-03`, Debian 13) + USB Bluetooth adapter | `bt_source/` (BlueSpin ROC) | Bluetooth A2DP sink → PipeWire → ROC sender, so any phone/tablet can feed the receiver |
+| **Home Assistant** | Home Assistant + HACS | `custom_components/bluespin/` | One config entry and `custom:bluespin-card` per source Pi |
+| **Host tooling** | Windows/Linux workstation | `deploy_*.py`, `doctor.py`, `pi_common.py` | SSH provisioning, diagnostics and fleet maintenance |
 
 ```
 phone ──A2DP──> source Pi (BlueSpin) ──ROC/UDP──> receiver Pi
@@ -17,11 +28,13 @@ phone ──A2DP──> source Pi (BlueSpin) ──ROC/UDP──> receiver Pi
                                                     └─ ALSA ─> USB DAC   (zone_deck)
 
 Music Assistant ──mDNS/sendspin──> both receiver zones directly
+Home Assistant ──mDNS _bluespin._tcp / HTTP :8080──> source Pi
 ```
 
 ## Quick start
 
-Everything is driven from the host machine (Windows/Linux) with the project virtualenv:
+Everything is driven from the host machine (Windows/Linux) with the project
+virtualenv:
 
 ```powershell
 python -m venv .venv
@@ -30,8 +43,11 @@ python -m venv .venv
 
 Secrets live outside git:
 
-- `secrets.json` – receiver: `PI_IP`, `PI_USERNAME`, `PI_PASSWORD`, optional `PI_SSH_KEY`, `DASHBOARD_PORT`, `BESZEL_*`.
-- `bt_source/deploy/secrets.env` – source: copy `bt_source/deploy/secrets.env.example`; `PI_HOST`, `PI_USER`, `PI_PASSWORD`/`PI_SSH_KEY` plus `BLUESPIN_*`.
+- `secrets.json` – receiver: `PI_IP`, `PI_USERNAME`, `PI_PASSWORD`, optional
+  `PI_SSH_KEY`, `DASHBOARD_PORT`, `BESZEL_*`.
+- `bt_source/deploy/secrets.env` – source: copy
+  `bt_source/deploy/secrets.env.example`; `PI_HOST`, `PI_USER`,
+  `PI_PASSWORD`/`PI_SSH_KEY` plus `BLUESPIN_*`.
 
 Common commands:
 
@@ -42,7 +58,31 @@ Common commands:
 .venv\Scripts\python.exe deploy_dashboard.py --yes       # deploy the receiver dashboard
 ```
 
-`deploy_services.py` is the from-scratch receiver bootstrap (packages, PipeWire, sendspin, ROC, LBU rules) and is only needed on a new SD card. Day-to-day changes go through the two small drivers above, both of which support `--dry-run` and `--check-only`.
+`deploy_services.py` is the from-scratch receiver bootstrap (packages,
+PipeWire, sendspin, ROC, LBU rules) and is only needed on a new SD card.
+Day-to-day changes go through the two small drivers above, both of which support
+`--dry-run` and `--check-only`. Add `-u` when running long deploys so output
+streams.
+
+## Receiver
+
+- **Kitchen:** Allo Boss DAC, card 0, `sendspin.boss`, port 8927,
+  ROC `10001-10003`.
+- **Deck:** Apple USB-C DAC, card 1, `sendspin.usb`, port 8928, ROC
+  `10011-10013`. The DAC only registers while a 3.5 mm cable is plugged in;
+  `monitor-usb-dac` starts and stops the service accordingly.
+- The dashboard at `http://<receiver>/` shows zone health, volume/mute, ROC
+  latency/FEC, service logs, system metrics and LBU status. Its REST API lives
+  under `/api/*` (`status`, `logs`, `roc/config`, `action/*`, `health`).
+
+## Bluetooth source
+
+- BlueZ A2DP sink (`Class 0x200414`, "Just Works" pairing behind a 120-second
+  window) → PipeWire → `roc_sink` → receiver.
+- Web UI at `http://<source>:8080/` for pairing, zone selection, latency/FEC
+  presets, allow-connect and live status.
+- Settings changed in the UI persist to `/var/lib/bluespin/settings.json` and
+  override `BLUESPIN_*` environment values on restart.
 
 ## Home Assistant
 
@@ -57,39 +97,58 @@ repository root in `custom_components/bluespin/`.
 
 Each source Pi becomes its own device with status, fault, audio level, zone /
 latency / FEC selectors, pairing buttons and a `custom:bluespin-card`. See
-[`ha/README.md`](ha/README.md) for the card, services and per-device automations.
+[`ha/README.md`](ha/README.md) for the card, services and per-device
+automations. The older YAML package in `ha/` is deprecated and should not be
+installed alongside the integration.
 
 ## What is where
 
 | Path | Role |
 | --- | --- |
 | `dashboard_server.py` | Receiver dashboard + REST API (`/api/status`, `/api/logs`, `/api/roc/config`, `/api/action/*`) on port 80 |
+| `deploy_services.py` | From-scratch receiver provisioning (`sendspin`, PipeWire, ROC, USB monitor, LBU) |
+| `deploy_dashboard.py` | Receiver dashboard deployment with syntax gate, health check and rollback |
+| `deploy_beszel.py` | Beszel agent installation and configuration |
 | `custom_components/bluespin/` | Home Assistant integration (HACS custom repository) + Lovelace card |
-| `bt_source/` | BlueSpin ROC source package (`bluespin_pi`), its `templates/dashboard.html`, tests and `pyproject.toml` |
-| `pi_common.py` | Shared SSH/SFTP layer: host-key pinning, exit-code checks, timeouts, LF normalization |
+| `bt_source/` | BlueSpin ROC source package (`bluespin_pi`), web UI, systemd unit, installer, tests and `pyproject.toml` |
+| `pi_common.py` | Shared SSH/SFTP layer: host-key pinning, exit-code checks, timeouts, LF normalization, dry-run |
 | `doctor.py` | Diagnostics/maintenance CLI (status, logs, lbu, audio, roc, ports, swap, restart, commit) |
-| `deploy_*.py` | Deployment drivers (`bt_source`, `dashboard`, `beszel`, full `services`) |
-| `ha/` | Home Assistant package + Lovelace card |
+| `deploy_bt_source.py` | Source Pi deployment driver |
+| `ha/` | Home Assistant user guide; deprecated YAML package retained for history |
+| `tests/` | Receiver dashboard, host tooling and HA API tests |
+| `AGENTS.md` | Canonical contributor/agent guide: constraints, repo map, workflow |
 | `WALKTHROUGH.md` | Full build/ops runbook, including the Alpine LBU quirks |
-| `GEMINI.md` | Architecture constraints and repo map |
-| `CODE_REVIEW.md` | Dated review with findings and the remediation punch list |
+| `docs/RESTRUCTURE_PLAN.md` | Planned `receiver/` + `source/` + `fleet/` layout and migration phases |
+| `CODE_REVIEW.md` | Dated review with findings and remediation status |
+| `assets/` | Project icons (`icon.png` for the README, `bluespin-icon.png` for larger use) |
 
 ## Design notes
 
-- The receiver boots from a **650 MB tmpfs root**: config writes are atomic, log tails are bounded, a 15-minute `cap-audio-logs` cron caps `/var/log/*`, and `/etc` changes are persisted with `lbu add` + `TMPDIR=/dev/shm lbu commit -d`.
-- Both HTTP servers are **trusted-LAN only** – no authentication is implemented by design. Do not expose port 80/8080 beyond your network.
-- ROC latency is auto-tuned from the source's uplink (100 ms Wi-Fi / 20 ms Ethernet) unless a preset is pinned; FEC is `rs8m` on Wi-Fi, `disable` on Ethernet. `ldpc` is intentionally unsupported (not built into the `roc-*` tools used here).
-- Applying ROC settings only restarts `roc-receivers` when a value actually changed.
+- The receiver boots from a **650 MB tmpfs root**: config writes are atomic,
+  log tails are bounded, a 15-minute `cap-audio-logs` cron caps `/var/log/*`,
+  and `/etc` changes are persisted with `lbu add` + `TMPDIR=/dev/shm lbu commit -d`.
+- Both HTTP servers are **trusted-LAN only** – no authentication is implemented
+  by design. Do not expose port 80/8080 beyond your network.
+- ROC latency is auto-tuned from the source's uplink (100 ms Wi-Fi / 20 ms
+  Ethernet) unless a preset is pinned; FEC is `rs8m` on Wi-Fi, `disable` on
+  Ethernet. `ldpc` is intentionally unsupported (not built into the `roc-*`
+  tools used here). The receiver owns the end-to-end latency; the source does
+  not add its own `node.latency`.
+- Applying ROC settings only restarts `roc-receivers` when a value actually
+  changed; an identical request is a no-op.
+- Receiver changes are not persistent until they are committed to the LBU
+  overlay. A deploy that is not committed is lost on reboot.
 
 ## Tests
 
 ```powershell
-.venv\Scripts\python.exe -m pytest        # receiver dashboard + host tools
+.venv\Scripts\python.exe -m pytest        # receiver dashboard + host tools + HA API
 cd bt_source; ..\.venv\Scripts\python.exe -m pytest
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-CI (`.github/workflows/ci.yml`) runs both suites, `ruff`, and a `py_compile` pass.
+CI (`.github/workflows/ci.yml`) runs both suites, `ruff`, and a `py_compile` /
+`compileall` pass. Tests run on Windows: hardware-facing code is stubbed.
 
 ## License
 

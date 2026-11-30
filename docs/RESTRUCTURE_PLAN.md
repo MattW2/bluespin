@@ -1,0 +1,294 @@
+# Restructure Plan — BlueSpin / Raspberry Pi Sendspin
+
+**Status:** proposed, not started (docs-only phase in progress)
+**Created:** 2026-11-29
+**Decisions already made:** sibling top-level directories; host CLI as a package
+with thin root wrappers; rename `bt_source/` → `source/`; delete `GEMINI.md` in
+favour of `AGENTS.md`.
+
+## 1. Why restructure
+
+The repository grew from "one receiver repo with helper scripts" into four
+deployables that share a name but not a layout:
+
+- the Alpine receiver runtime (`dashboard_server.py`) sits at the root,
+- the receiver's boot configuration exists only as heredocs inside
+  `deploy_services.py` and `deploy_dashboard.py`,
+- the Debian source is the only real package (`bt_source/`), isolated by a name
+  that predates the BlueSpin identity,
+- host-side SSH/deploy/diagnostic code is mixed in at the root,
+- the Home Assistant integration is at the root (correct, HACS requires it) but
+  its documentation lives under `ha/`, next to a deprecated YAML package,
+- five documents overlap and drift (`README`, `WALKTHROUGH`, `GEMINI`,
+  `CODE_REVIEW`, two package READMEs), and the zone/port matrix is copied in
+  six places.
+
+The goal is not a rewrite. It is to give each concern one obvious home, make
+the receiver's Pi configuration reviewable as files, and make the documentation
+match the code.
+
+## 2. Goals and non-goals
+
+**Goals**
+
+1. One directory per deployable, mirroring where the code actually runs.
+2. Receiver boot configuration in real files, uploaded verbatim, referenced by
+   the runbook instead of duplicated in it.
+3. A single source of truth for zones/ports.
+4. Host commands discoverable through one CLI, without breaking current usage
+   during the transition.
+5. Docs that a new contributor or agent can trust: `AGENTS.md` canonical,
+   `README.md` a front door, `WALKTHROUGH.md` a runbook.
+6. No behaviour change on either Pi.
+
+**Non-goals (this pass)**
+
+- Rewriting the dashboard UI or splitting `dashboard_server.py` into a package.
+- Adding authentication to either control plane.
+- Changing the HA integration domain, entity ids, package name, or service
+  names (breaking changes for existing installs).
+- Hardware changes or new features.
+
+## 3. Naming
+
+Current names in use:
+
+| Place | Name |
+| --- | --- |
+| Local folder | `RaspberryPi Sendspin` |
+| GitHub repo | `MattW2/bluespin` |
+| README title | `Raspberry Pi Sendspin` |
+| Product / HA integration | `BlueSpin ROC` / domain `bluespin` |
+| Source package + CLI | `bluespin_pi` / `bluespin-pi` |
+
+**Recommendation: adopt `BlueSpin` as the umbrella name and stop using two.**
+It is already the integration name, the repo name, the package prefix and the
+card name. Only the README title and the local folder are inconsistent; no code
+has to change, and existing HACS/entity URLs keep working.
+
+Suggested identity:
+
+> **BlueSpin** — Bluetooth, ROC and Sendspin multi-room audio for Raspberry Pi.
+
+Alternatives considered:
+
+| Name | Fit | Cost |
+| --- | --- | --- |
+| **BlueSpin** (recommended) | Already everywhere; short; matches the icon | Rename local folder + README title only |
+| `Sendspin Bridge` | Describes source→receiver forwarding | GitHub rename, HACS custom-repo URL update, docs rewrite; "Sendspin" is upstream tech, risks implying an official component |
+| `PiSound Mesh` / `PiAudio Mesh` | Describes multi-room | Generic, collision-prone, no existing code uses it |
+| Keep both names | No decision needed | Permanent confusion in issues, logs and docs |
+
+If a different umbrella name is chosen, do it **before Phase 5** so docs are
+written once. A GitHub rename is cheap for a single-user project (GitHub
+redirects the old URL, but the HACS custom-repository URL and local clone must be
+updated). Do **not** rename `custom_components/bluespin`, the `bluespin` domain,
+`bluespin_pi`, `bluespin-pi`, `bluespin.service`, or existing entity ids.
+
+## 4. Target layout
+
+```
+assets/                          # icons and future branding
+custom_components/bluespin/      # HACS-mandated location; content unchanged
+receiver/                        # everything the Alpine receiver runs
+  dashboard_server.py
+  templates/dashboard.html       # extracted from HTML_PAGE
+  system/                        # real files, no heredocs
+    alsa/asound.conf
+    conf.d/{sendspin.boss,sendspin.usb,pi-dashboard}
+    crond/cap-audio-logs
+    init.d/{sendspin,pipewire-system,wireplumber-system,roc-receivers,monitor-usb-dac,pi-dashboard}
+    pipewire/10-headless-zones.conf
+    wireplumber/50-headless.conf
+    usr/bin/{configure-roc-receivers,monitor-usb-dac}
+source/                          # renamed from bt_source/
+  bluespin_pi/                   # package name unchanged
+  deploy/{secrets.env.example,deploy.sh,deploy.ps1}
+  scripts/install.sh
+  systemd/bluespin.service
+  README.md
+  pyproject.toml
+fleet/                           # host-side package (Windows/Linux)
+  __init__.py  __main__.py       # python -m fleet ...
+  pi.py                          # SSH/SFTP/secrets (from pi_common.py)
+  zones.py                       # loads/validates zones.toml
+  doctor.py                      # from doctor.py
+  deploy/{receiver,dashboard,source,beszel}.py
+tests/
+  receiver/  source/  fleet/  integration/
+docs/
+  WALKTHROUGH.md                 # moved from root
+  home-assistant.md              # moved from ha/README.md
+  CODE_REVIEW.md                 # moved from root, marked historical
+  RESTRUCTURE_PLAN.md            # this file
+  archive/ha-yaml-package/       # deprecated package + a README explaining why
+  plans/multi-device.md          # moved from ha/MULTI_DEVICE_PLAN.md
+zones.toml                       # single source for zone names/ports/labels
+AGENTS.md
+README.md
+LICENSE
+pyproject.toml (optional)        # dev tooling metadata; keep requirements.txt if simpler
+pytest.ini  ruff.toml  requirements.txt
+.github/workflows/ci.yml
+```
+
+Root-level compatibility wrappers during the transition: `doctor.py`,
+`deploy_services.py`, `deploy_dashboard.py`, `deploy_bt_source.py`,
+`deploy_beszel.py`, each a few lines delegating to `fleet`. Keep them until the
+new CLI has been used for one full deploy cycle, then decide whether to keep
+them as documented aliases or remove them.
+
+## 5. File mapping
+
+| Today | Target | Notes |
+| --- | --- | --- |
+| `dashboard_server.py` | `receiver/dashboard_server.py` | Still deployed as `/usr/bin/pi-dashboard`; template shipped separately |
+| `HTML_PAGE` in `dashboard_server.py` | `receiver/templates/dashboard.html` | Uploaded to `/usr/share/pi-dashboard/dashboard.html`; server reads it with a clear startup error if missing |
+| `deploy_services.py` heredocs | `receiver/system/**` | Uploaded with `pc.upload_file`/`upload_text`, not shell heredocs |
+| `deploy_dashboard.py` init script | `receiver/system/init.d/pi-dashboard` + `conf.d/pi-dashboard` | |
+| `deploy_services.py` | `fleet/deploy/receiver.py` | Thin orchestration over `receiver/system/**` |
+| `deploy_dashboard.py` | `fleet/deploy/dashboard.py` | Keeps syntax gate, health check, rollback, log cap |
+| `deploy_beszel.py` | `fleet/deploy/beszel.py` | |
+| `deploy_bt_source.py` | `fleet/deploy/source.py` | |
+| `doctor.py` | `fleet/doctor.py` | Subcommands unchanged |
+| `pi_common.py` | `fleet/pi.py` | Same public functions, import path changes |
+| `bt_source/` | `source/` | `git mv`; package/CLI names unchanged |
+| `tests/*` | `tests/receiver`, `tests/fleet`, `tests/integration` | Imports switch to `receiver.dashboard_server` or `pythonpath` stays explicit |
+| `bt_source/tests/` | `tests/source/` | Source pyproject `testpaths` updated |
+| `ha/README.md` | `docs/home-assistant.md` | Relative links fixed |
+| `ha/bluespin_roc_package.yaml`, `ha/dashboard_card.yaml` | `docs/archive/ha-yaml-package/` | Deprecated; archive with a warning, do not extend |
+| `ha/MULTI_DEVICE_PLAN.md` | `docs/plans/multi-device.md` | Historical |
+| `WALKTHROUGH.md`, `CODE_REVIEW.md` | `docs/` | Links updated; CODE_REVIEW gets a "historical" banner |
+| `GEMINI.md` | deleted | Content absorbed into `AGENTS.md` |
+
+## 6. Phases
+
+Each phase is a separate commit (ideally a PR) and leaves the repo green.
+
+### Phase 0 — Baseline
+
+- Run both test suites and ruff; record the commands and results.
+- Confirm `git status` clean and note the starting commit.
+- **Acceptance:** baseline recorded in the phase commit message.
+
+### Phase 1 — Extract `fleet/`
+
+- `git mv pi_common.py fleet/pi.py`, `git mv doctor.py fleet/doctor.py`,
+  `git mv deploy_*.py fleet/deploy/`.
+- Add `fleet/__init__.py`, `fleet/__main__.py` with `doctor` and
+  `deploy {receiver,dashboard,source,beszel}` subcommands.
+- Replace root scripts with thin wrappers that call `fleet` entry points.
+- Update imports, `SOURCE_ENV`/`ROOT_DIR` path calculations, tests, and CI.
+- **Acceptance:** `python -m fleet doctor status` and
+  `python -m fleet deploy source --dry-run` work; old commands still work;
+  both suites pass.
+
+### Phase 2 — Receiver files and template
+
+- Move the dashboard into `receiver/` and extract the HTML/CSS/JS.
+- Move every OpenRC/PipeWire/WirePlumber/ALSA/cron/helper-script heredoc into
+  `receiver/system/`.
+- Add a small renderer in `fleet` for the few parameterised values (host,
+  ports, card indexes); prefer static files where nothing varies.
+- Update `deploy_dashboard.py` to upload the template to
+  `/usr/share/pi-dashboard/` and to health-check that it is readable.
+- Update `lbu add` lists for any new paths.
+- **Acceptance:** a rendered file set is byte-identical (modulo line endings) to
+  what the current deployer writes; `deploy_dashboard.py --check-only` passes;
+  dashboard loads on the Pi and a ROC save still restarts listeners only when
+  values change.
+
+### Phase 3 — Rename `bt_source/` → `source/`
+
+- `git mv bt_source source`.
+- Update `fleet/pi.py` (`SOURCE_ENV`), `fleet/deploy/source.py`, CI
+  `working-directory`, `pytest.ini` paths, `.gitattributes` if needed.
+- Update `source/README.md`, root README, AGENTS, WALKTHROUGH, and the HA docs.
+- Keep `/opt/bluespin`, `/etc/bluespin`, `bluespin_pi`, and `bluespin-pi`
+  unchanged.
+- **Acceptance:** source tests and ruff pass from `source/`;
+  `deploy_bt_source.py --check-only` (wrapper) passes; a real deploy is a no-op
+  on the Pi.
+
+### Phase 4 — One zone matrix
+
+- Add `zones.toml`: zone id, label, ALSA card/device, Sendspin port/id/name,
+  ROC source/repair/control ports, default latency/FEC.
+- `fleet/zones.py` loads and validates it (unique ids, non-overlapping ports,
+  valid ranges).
+- Render the receiver's zone table and source defaults from it; keep built-in
+  fallbacks for a standalone source install.
+- Add a consistency test comparing `zones.toml` with
+  `bluespin_pi.config` defaults and `receiver` defaults.
+- **Acceptance:** changing a port in one file updates both deploy paths; the
+  consistency test fails if a copy drifts.
+
+### Phase 5 — Documentation
+
+- Write the final `README.md` for the new layout: identity, topology, roles,
+  quick start, repo map, HA, docs index, security note, tests.
+- Keep `AGENTS.md` canonical; remove its "current map" caveats and point at the
+  new paths. It must still cover every constraint in the old `GEMINI.md`.
+- Move and dedupe `WALKTHROUGH.md`: link to `receiver/system/**` instead of
+  restating scripts; replace the stale final HA/YAML section with a pointer to
+  `docs/home-assistant.md`.
+- Move `ha/README.md` → `docs/home-assistant.md`; archive the deprecated YAML
+  package; move `MULTI_DEVICE_PLAN.md` to `docs/plans/`.
+- Add a "historical document" banner to `CODE_REVIEW.md`.
+- **Acceptance:** no absolute `file:///` links; every path mentioned exists;
+  README, AGENTS and WALKTHROUGH agree on commands and locations.
+
+### Phase 6 — CI and cleanup
+
+- Split CI into receiver+fleet, source, and integration jobs with explicit
+  paths; keep `py_compile`/`compileall`.
+- Add a lightweight link/path check for Markdown (script or
+  `markdown-link-check`) and a `zones.toml` consistency test.
+- Remove compatibility wrappers if the new CLI has proven itself; otherwise
+  document them as supported aliases.
+- Delete local caches (`__pycache__`, `.pytest_cache`, `.ruff_cache`) and any
+  generated files.
+- **Acceptance:** CI green from a clean clone; `git grep` finds no stale
+  `bt_source/`, `GEMINI`, or deprecated-HA references outside the archive.
+
+## 7. Verification checklist
+
+- [ ] `python -m pytest` at the root passes (receiver, fleet, integration).
+- [ ] `cd source && python -m pytest` passes.
+- [ ] `ruff check .` in both trees passes.
+- [ ] `python -m fleet --help`, `doctor --help`, and every legacy wrapper work.
+- [ ] `deploy_bt_source.py --check-only` and `deploy_dashboard.py --check-only`
+      pass against both Pis.
+- [ ] Receiver: dashboard health, both zones play, ROC no-op save restarts
+      nothing, changed save restarts only ROC.
+- [ ] Source: service active, pairing window opens/closes, phone audio reaches
+      the selected zone.
+- [ ] HA: existing config entry still loads; no duplicate entities from the
+      archived YAML package.
+- [ ] `lbu list` shows the expected new files; `lbu commit -d` succeeds.
+- [ ] `git grep -n "bt_source/\|GEMINI\|ha/bluespin_roc_package"` returns only
+      intentional historical/archive hits.
+
+## 8. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| HACS path moved by accident | Integration disappears from installs | Never move `custom_components/bluespin/`; CI asserts the path exists |
+| Deploy path drift | A deploy writes the wrong file or misses `lbu add` | Upload from `receiver/system/**` with explicit destination map; dry-run diff; Pi smoke test |
+| Import breakage from moving modules | Tests/CLI fail mid-migration | One phase per commit; wrappers; run both suites each phase |
+| Source rename missed in docs/CI | Broken commands | `git grep` checklist; deploy `--check-only` |
+| Diskless receiver loses changes | Boot regression | `lbu add` for every new path; commit from `/dev/shm`; reboot test on hardware |
+| Docs drift again | Future confusion | AGENTS rule: same-change doc updates; CI link/path check; single-source facts |
+| Losing the old layout's muscle memory | Friction | Root wrappers kept until the new CLI is routine |
+
+## 9. Open items
+
+1. **Naming:** approve `BlueSpin` (recommended) or choose another umbrella name
+   before Phase 5.
+2. **Root wrappers:** keep permanently as aliases or remove after one cycle?
+3. **Deprecated HA YAML package:** archive (recommended) or delete outright?
+4. **Dashboard template delivery:** separate file under
+   `/usr/share/pi-dashboard/` (recommended) versus generating a single-file
+   script at deploy time.
+5. **`zones.toml` scope:** receiver + source only, or also generate the HA
+   documentation zone list and the source's `secrets.env.example` defaults?
