@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+
+name="USB DAC Connection Monitor"
+description="Starts/stops sendspin.usb service based on physical card presence"
+supervisor="supervise-daemon"
+
+command="/usr/bin/monitor-usb-dac"
+supervise_daemon_args="--stdout /var/log/monitor-usb-dac.log --stderr /var/log/monitor-usb-dac.log"
+
+depend() {
+    need localmount
+    after bootmisc
+}

@@ -19,9 +19,9 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Compile the deployed scripts
-        run: python -m py_compile dashboard_server.py doctor.py deploy_services.py deploy_dashboard.py deploy_bt_source.py deploy_beszel.py
-      - name: Compile the fleet package
-        run: python -m compileall -q fleet
+        run: python -m py_compile receiver/dashboard_server.py doctor.py deploy_services.py deploy_dashboard.py deploy_bt_source.py deploy_beszel.py
+      - name: Compile the host and receiver trees
+        run: python -m compileall -q fleet receiver
       - name: Compile the Home Assistant integration
         run: python -m compileall -q custom_components
       - name: Tests

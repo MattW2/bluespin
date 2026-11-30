@@ -54,8 +54,9 @@ Other fixed values:
 - ROC FEC: `disable` on wired Ethernet, `rs8m` on Wi-Fi. `ldpc` is not built
   into the packaged ROC tools and must not be offered.
 
-Changing a zone/port means changing **all** of: `dashboard_server.py`,
-`fleet/deploy/receiver.py`, `bt_source/bluespin_pi/config.py`,
+Changing a zone/port means changing **all** of: `receiver/dashboard_server.py`,
+`receiver/system/conf.d/*`, `fleet/deploy/receiver.py`,
+`bt_source/bluespin_pi/config.py`,
 `bt_source/scripts/install.sh`, `bt_source/deploy/secrets.env.example`, and the
 HA docs. A `zones.toml` single source of truth is planned (see §12).
 
@@ -63,9 +64,11 @@ HA docs. A `zones.toml` single source of truth is planned (see §12).
 
 | Path | What belongs here | Change here when… |
 | --- | --- | --- |
-| `dashboard_server.py` | Receiver HTTP server, status collection, ROC config writes, embedded UI | Adding receiver metrics, endpoints, dashboard controls |
+| `receiver/dashboard_server.py` | Receiver HTTP server, status collection, ROC config writes | Adding receiver metrics, endpoints, dashboard controls |
+| `receiver/templates/dashboard.html` | Dashboard HTML/CSS/JS (read from `/usr/share/pi-dashboard/` on the Pi) | Changing the UI |
+| `receiver/system/` | OpenRC, PipeWire, WirePlumber, ALSA, cron and helper scripts, uploaded verbatim | Changing what the receiver runs at boot |
 | `fleet/` | Host-side package: SSH/secrets, diagnostics, provisioning drivers | All host tooling changes |
-| `fleet/deploy/receiver.py` | From-scratch receiver provisioning: packages, ALSA/PipeWire/WirePlumber, `roc-receivers`, multiplexed Sendspin, USB monitor, LBU | Changing what the receiver runs at boot |
+| `fleet/deploy/receiver.py` | Orchestrates `receiver/system/` plus packages, services and LBU | Changing receiver provisioning steps |
 | `fleet/deploy/dashboard.py` | Dashboard deployment with syntax gate, health check, rollback, log cap | Changing dashboard deployment only |
 | `fleet/deploy/beszel.py` | Beszel agent install/config on the receiver | Monitoring changes |
 | `fleet/deploy/source.py` | Source deployment: upload `bt_source/`, write env, run `install.sh` | Source provisioning |
@@ -158,6 +161,12 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   for ~1 s; identical requests must be a no-op.
 - Receiver owns ROC latency. Do not set `node.latency` on the source's PipeWire
   sink as well — it buffers the delay twice.
+- Boot configuration lives in `receiver/system/`; the deployer uploads those
+  files verbatim. Do not reintroduce shell heredocs in the driver.
+- The dashboard is a single deployed script plus
+  `/usr/share/pi-dashboard/dashboard.html`. A deploy must upload both and
+  `lbu add /usr/share/pi-dashboard`; missing the template makes the service
+  fail at import.
 
 ### Source (Debian)
 
@@ -217,8 +226,9 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   level metering, pairing window, aiohttp endpoints. PipeWire/BlueZ are stubbed.
 - No test may require a Raspberry Pi, network access, or installed HA.
 - New receiver endpoints and ROC/config writers need tests; new source
-  pure functions need tests. `dashboard_server.py` and `roc_transport.py` are
-  the highest-risk untested areas — add coverage when touching them.
+  pure functions need tests. `receiver/dashboard_server.py` and
+  `roc_transport.py` are the highest-risk untested areas — add coverage when
+  touching them.
 - Ruff configs: root `ruff.toml`, source `bt_source/pyproject.toml`. Both must
   pass.
 
@@ -250,6 +260,9 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   reconciler destroys leftovers, but check `pw-dump` if audio routes nowhere.
 - The source's audio level meter uses `pw-record` with `stream.capture.sink=true`;
   removing that flag silently returns 0 %.
+- A dashboard deploy that forgets `/usr/share/pi-dashboard/dashboard.html`
+  passes the syntax check but the service exits on import; the health check
+  catches it and rolls back.
 - The HA `rest:` YAML package is deprecated; installing it alongside the
   integration creates duplicate entities. Remove it per `ha/README.md`.
 - `WALKTHROUGH.md` still contains the old YAML-package HA instructions in its
@@ -260,14 +273,17 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
 A multi-phase restructure is tracked in
 [`docs/RESTRUCTURE_PLAN.md`](docs/RESTRUCTURE_PLAN.md).
 
-**Landed so far (Phase 1):** host tooling moved into `fleet/` with a
-`python -m fleet` CLI; root `doctor.py` and `deploy_*.py` are compatibility
-wrappers; `fleet/deploy/beszel.py` now uses the shared SSH layer (host-key pinning,
-0600 config, `TMPDIR=/dev/shm lbu commit`).
+**Landed so far:**
+
+- Phase 1: host tooling moved into `fleet/` with a `python -m fleet` CLI; root
+  `doctor.py` and `deploy_*.py` are compatibility wrappers;
+  `fleet/deploy/beszel.py` now uses the shared SSH layer.
+- Phase 2: `receiver/` contains the dashboard, its template, and the real
+  `system/` payload tree; the receiver and dashboard drivers upload files
+  instead of writing heredocs.
 
 Still planned:
 
-- `receiver/` (dashboard + extracted `templates/` and `system/` config tree),
 - `source/` (renamed from `bt_source/`),
 - `zones.toml` as the single zone/port matrix,
 - `tests/{receiver,source,fleet,integration}/`,

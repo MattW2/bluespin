@@ -10,9 +10,8 @@ from http import HTTPStatus
 from http.client import HTTPConnection
 from pathlib import Path
 
-import pytest
-
 import dashboard_server as ds
+import pytest
 
 
 @pytest.fixture

@@ -1,0 +1,3 @@
+SENDSPIN_NAME="Kitchen Media Pi"
+SENDSPIN_MANUFACTURER="Matt W"
+SENDSPIN_ARGS="--audio-device zone_kitchen --port 8927 --settings-dir /etc/sendspin/boss"

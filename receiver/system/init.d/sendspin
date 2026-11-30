@@ -1,0 +1,40 @@
+#!/sbin/openrc-run
+
+name="Sendspin Daemon"
+description="Sendspin multi-room audio client instance ($RC_SVCNAME)"
+
+supervisor="supervise-daemon"
+
+# Load configuration if it exists
+[ -f "/etc/conf.d/$RC_SVCNAME" ] && . "/etc/conf.d/$RC_SVCNAME"
+
+# Command configuration
+command="@@SENDSPIN_PATH@@"
+command_args="daemon --name \"${SENDSPIN_NAME:-$RC_SVCNAME}\" ${SENDSPIN_MANUFACTURER:+--manufacturer \"${SENDSPIN_MANUFACTURER}\"} ${SENDSPIN_ARGS}"
+
+# Log files for supervision
+supervise_daemon_args="--stdout /var/log/$RC_SVCNAME.log --stderr /var/log/$RC_SVCNAME.log"
+
+depend() {
+    need net wireplumber-system
+    after alsasound
+}
+
+start_pre() {
+    export XDG_RUNTIME_DIR=/run/pipewire
+    export PIPEWIRE_RUNTIME_DIR=/run/pipewire
+    # Ensure network interface has an IP and default route before starting daemon
+    # This prevents aiosendspin from falling back to advertising 127.0.0.1 on boot
+    local timeout=300
+    while [ $timeout -gt 0 ]; do
+        if ip route | grep -q default; then
+            if python3 -c 'from aiosendspin.util import get_local_ip; import sys; sys.exit(0 if get_local_ip() else 1)' >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+        sleep 1
+        timeout=$((timeout - 1))
+    done
+    eerror "Timed out waiting for network connectivity and IP address"
+    return 1
+}

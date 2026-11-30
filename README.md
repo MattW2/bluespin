@@ -9,11 +9,12 @@ multi-room audio bridge: a diskless Alpine receiver with two independent
 Sendspin zones, and a Debian Bluetooth source that forwards any phone or tablet
 into those zones over ROC.
 
-> **Repository restructuring in progress.** Phase 1 has landed: host tooling
-> now lives in `fleet/` behind a `python -m fleet` CLI, with the old
-> `doctor.py` / `deploy_*.py` commands kept as wrappers. The remaining moves to
-> `receiver/` and `source/` are described in `docs/RESTRUCTURE_PLAN.md`;
-> `AGENTS.md` is the canonical guide for contributors and agents.
+> **Repository restructuring in progress.** Phases 1 and 2 have landed: host
+> tooling lives in `fleet/` behind a `python -m fleet` CLI, and the receiver
+> dashboard plus boot payloads live in `receiver/`. The remaining moves
+> (`source/`, `zones.toml`, doc consolidation) are described in
+> `docs/RESTRUCTURE_PLAN.md`; `AGENTS.md` is the canonical guide for
+> contributors and agents.
 
 ## Roles
 
@@ -108,9 +109,11 @@ installed alongside the integration.
 
 | Path | Role |
 | --- | --- |
-| `dashboard_server.py` | Receiver dashboard + REST API (`/api/status`, `/api/logs`, `/api/roc/config`, `/api/action/*`) on port 80 |
+| `receiver/dashboard_server.py` | Receiver dashboard + REST API (`/api/status`, `/api/logs`, `/api/roc/config`, `/api/action/*`) on port 80 |
+| `receiver/templates/dashboard.html` | Dashboard UI, deployed to `/usr/share/pi-dashboard/dashboard.html` |
+| `receiver/system/` | OpenRC, PipeWire, WirePlumber, ALSA, cron and helper-script payloads uploaded verbatim |
 | `fleet/` | Host-side package: SSH/secrets (`pi.py`), diagnostics (`doctor.py`), provisioning (`deploy/*`) |
-| `fleet/deploy/receiver.py` | From-scratch receiver provisioning (`sendspin`, PipeWire, ROC, USB monitor, LBU) |
+| `fleet/deploy/receiver.py` | Orchestrates `receiver/system/` plus packages, services and LBU persistence |
 | `fleet/deploy/dashboard.py` | Receiver dashboard deployment with syntax gate, health check and rollback |
 | `fleet/deploy/beszel.py` | Beszel agent installation and configuration |
 | `fleet/deploy/source.py` | Source Pi deployment driver |

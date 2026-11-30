@@ -13,6 +13,7 @@ ignore = ["RET504", "SIM105", "SIM117", "SIM115"]
 "deploy_*.py" = ["E501"]
 "fleet/deploy/*.py" = ["E501"]
 "tests/*" = ["E501"]
-# dashboard_server.py is a single-file server with the whole dashboard as one
-# embedded HTML/CSS/JS string; its markup lines are not wrappable.
+# dashboard_server.py stays a single deployed file; some embedded SQL/shell
+# snippets and long messages are not wrappable.
 "dashboard_server.py" = ["E501"]
+"receiver/dashboard_server.py" = ["E501"]

@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+
+name="WirePlumber Session Manager"
+description="Headless WirePlumber policy manager for PipeWire"
+supervisor="supervise-daemon"
+
+command="/usr/bin/wireplumber"
+supervise_daemon_args="--stdout /var/log/wireplumber-system.log --stderr /var/log/wireplumber-system.log"
+
+depend() {
+    need pipewire-system
+}
+
+start_pre() {
+    export XDG_RUNTIME_DIR=/run/pipewire
+    export PIPEWIRE_RUNTIME_DIR=/run/pipewire
+    local timeout=20
+    while [ $timeout -gt 0 ]; do
+        [ -S /run/pipewire/pipewire-0 ] && return 0
+        sleep 0.5
+        timeout=$((timeout - 1))
+    done
+    eerror "Timed out waiting for /run/pipewire/pipewire-0"
+    return 1
+}

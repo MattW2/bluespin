@@ -10,4 +10,7 @@
 *.toml text eol=lf
 *.ini text eol=lf
 *.txt text eol=lf
+*.html text eol=lf
+# Extensionless OpenRC/Python payloads under receiver/system must stay LF.
+receiver/system/** text eol=lf
 LICENSE text eol=lf

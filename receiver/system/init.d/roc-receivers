@@ -1,0 +1,29 @@
+#!/sbin/openrc-run
+
+name="PipeWire ROC Receivers"
+description="Low-latency ROC network audio receivers for Kitchen & Deck zones"
+supervisor="supervise-daemon"
+
+command="/usr/bin/pipewire"
+command_args="-c /etc/pipewire/roc-receivers.conf"
+supervise_daemon_args="--stdout /var/log/roc-receivers.log --stderr /var/log/roc-receivers.log"
+
+depend() {
+    need net wireplumber-system
+}
+
+start_pre() {
+    export XDG_RUNTIME_DIR=/run/pipewire
+    export PIPEWIRE_RUNTIME_DIR=/run/pipewire
+    /usr/bin/configure-roc-receivers
+    local timeout=20
+    while [ $timeout -gt 0 ]; do
+        if ip route | grep -q default && [ -S /run/pipewire/pipewire-0 ]; then
+            return 0
+        fi
+        sleep 1
+        timeout=$((timeout - 1))
+    done
+    eerror "Timed out waiting for network and PipeWire socket"
+    return 1
+}

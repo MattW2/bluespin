@@ -2,6 +2,9 @@
 
 This document provides complete instructions for setting up a new diskless Alpine Linux system from scratch to run multiplexed `sendspin` services, and maintaining/debugging an existing system.
 
+> [!NOTE]
+> The canonical copies of the receiver's OpenRC, PipeWire, WirePlumber, ALSA and helper scripts now live in [`receiver/system/`](receiver/system/). The inline scripts below are illustrative walkthroughs; `python -m fleet deploy receiver` uploads the files verbatim. When the two disagree, `receiver/system/` is authoritative.
+
 ---
 
 ## 🎵 Hardware Architecture

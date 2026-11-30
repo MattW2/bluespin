@@ -1,0 +1,76 @@
+#!/bin/sh
+USB_CONF="/etc/pipewire/pipewire.conf.d/20-usb-dac.conf"
+WAS_CONNECTED=-1
+
+write_usb_conf() {
+    amixer -c 1 sset 'Headphone' 100% unmute >/dev/null 2>&1 || true
+    if [ ! -f "$USB_CONF" ]; then
+        cat << 'USBEof' > "$USB_CONF"
+context.objects = [
+    {
+        factory = adapter
+        args = {
+            factory.name           = api.alsa.pcm.sink
+            node.name              = "alsa_output.usb"
+            node.description       = "Deck Media (Apple USB-C DAC)"
+            media.class            = "Audio/Sink"
+            api.alsa.path          = "hw:CARD=A,DEV=0"
+            audio.format           = "S24LE"
+            audio.rate             = 48000
+            audio.channels         = 2
+            audio.position         = [ FL FR ]
+            session.suspend-timeout-seconds = 0
+            node.pause-on-idle     = false
+        }
+    }
+]
+USBEof
+        return 0
+    fi
+    return 1
+}
+
+remove_usb_conf() {
+    if [ -f "$USB_CONF" ]; then
+        rm -f "$USB_CONF"
+        return 0
+    fi
+    return 1
+}
+
+while true; do
+    if [ -d "/proc/asound/card1" ]; then
+        IS_CONNECTED=1
+    else
+        IS_CONNECTED=0
+    fi
+
+    if [ $IS_CONNECTED -ne $WAS_CONNECTED ]; then
+        if [ $IS_CONNECTED -eq 1 ]; then
+            echo "$(date): USB DAC connected. Enabling PipeWire USB sink and starting sendspin.usb..."
+            if write_usb_conf; then
+                rc-service pipewire-system restart >/dev/null 2>&1 || true
+                sleep 1
+                rc-service wireplumber-system restart >/dev/null 2>&1 || true
+                sleep 1
+                rc-service roc-receivers restart >/dev/null 2>&1 || true
+                rc-service sendspin.boss restart >/dev/null 2>&1 || true
+            fi
+            rc-service sendspin.usb start >/dev/null 2>&1 || true
+        else
+            echo "$(date): USB DAC disconnected. Stopping sendspin.usb and disabling PipeWire USB sink..."
+            rc-service sendspin.usb stop >/dev/null 2>&1 || true
+            if remove_usb_conf; then
+                rc-service pipewire-system restart >/dev/null 2>&1 || true
+                sleep 1
+                rc-service wireplumber-system restart >/dev/null 2>&1 || true
+                sleep 1
+                rc-service roc-receivers restart >/dev/null 2>&1 || true
+                rc-service sendspin.boss restart >/dev/null 2>&1 || true
+            fi
+        fi
+        WAS_CONNECTED=$IS_CONNECTED
+    fi
+
+    sleep 2
+done

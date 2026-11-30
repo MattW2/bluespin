@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Deploy dashboard_server.py to the Alpine receiver Pi as the `pi-dashboard` service.
+"""Deploy the receiver dashboard as the `pi-dashboard` OpenRC service.
 
 Reads connection settings from secrets.json (PI_IP / PI_USERNAME / PI_PASSWORD,
-optionally PI_SSH_KEY). Files land over SFTP rather than shell heredocs, every
-remote step is checked, and nothing is written without the host key being pinned.
+optionally PI_SSH_KEY). The script and its template land over SFTP rather than
+shell heredocs, every remote step is checked, and nothing is written without the
+host key being pinned.
 
-    python deploy_dashboard.py             # deploy + lbu commit
-    python deploy_dashboard.py --dry-run   # show what would change
-    python deploy_dashboard.py --check-only
+    python -m fleet deploy dashboard             # deploy + lbu commit
+    python -m fleet deploy dashboard --dry-run   # show what would change
+    python -m fleet deploy dashboard --check-only
 """
 
 from __future__ import annotations
@@ -23,56 +24,19 @@ from pathlib import Path
 from .. import pi as pc
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
-LOCAL_DASHBOARD = ROOT_DIR / "dashboard_server.py"
+RECEIVER_DIR = ROOT_DIR / "receiver"
+SYSTEM_DIR = RECEIVER_DIR / "system"
+LOCAL_DASHBOARD = RECEIVER_DIR / "dashboard_server.py"
+LOCAL_TEMPLATE = RECEIVER_DIR / "templates" / "dashboard.html"
+REMOTE_TEMPLATE = "/usr/share/pi-dashboard/dashboard.html"
 
-INIT_SCRIPT = """#!/sbin/openrc-run
 
-name="Pi Sendspin Dashboard"
-description="Lightweight web status dashboard for Raspberry Pi and Sendspin"
-supervisor="supervise-daemon"
+def read_system_file(relative_path: str) -> str:
+    path = SYSTEM_DIR / relative_path
+    if not path.exists():
+        raise pc.PiError(f"Missing receiver system file: {path}")
+    return path.read_text(encoding="utf-8")
 
-[ -f "/etc/conf.d/$RC_SVCNAME" ] && . "/etc/conf.d/$RC_SVCNAME"
-
-command="/usr/bin/python3"
-command_args="/usr/bin/pi-dashboard"
-supervise_daemon_args="--stdout /var/log/pi-dashboard.log --stderr /var/log/pi-dashboard.log"
-
-depend() {
-    need net
-    after sendspin.boss sendspin.usb
-}
-
-start_pre() {
-    [ -n "$DASHBOARD_HOST" ] && export DASHBOARD_HOST
-    [ -n "$DASHBOARD_PORT" ] && export DASHBOARD_PORT
-    return 0
-}
-"""
-
-# The receiver boots from a 650 MB tmpfs root, and supervise-daemon appends to
-# /var/log/*.log with no rotation. Cap each file with copytruncate so the
-# daemons keep their open file descriptor (a rename would not free the space).
-LOG_CAP_SCRIPT = """#!/bin/sh
-# Installed by deploy_dashboard.py; runs from /etc/periodic/15min via crond.
-MAX_KB=2048
-KEEP_BYTES=131072
-for f in /var/log/sendspin.boss.log /var/log/sendspin.usb.log \\
-         /var/log/roc-receivers.log /var/log/pipewire-system.log \\
-         /var/log/wireplumber-system.log /var/log/monitor-usb-dac.log \\
-         /var/log/beszel-agent.log /var/log/pi-dashboard.log \\
-         /var/log/messages /var/log/apk.log; do
-    [ -f "$f" ] || continue
-    size=$(du -k "$f" 2>/dev/null | cut -f1)
-    [ -n "$size" ] && [ "$size" -gt "$MAX_KB" ] || continue
-    tail -c "$KEEP_BYTES" "$f" > "$f.cap" 2>/dev/null || continue
-    cat "$f.cap" > "$f" || continue
-    rm -f "$f.cap"
-done
-
-# An interrupted `lbu commit` leaves a ~36 MB copy of the apkovl in /tmp, which
-# is on the same 650 MB tmpfs. Two hours is well past any real commit.
-find /tmp -maxdepth 1 -type d -name 'lbu-*' -mmin +120 -exec rm -rf {} + 2>/dev/null
-"""
 
 def verify_http(host: str, port: str) -> None:
     """Read the dashboard from the LAN, the same way a browser does."""
@@ -129,6 +93,8 @@ def deploy(client, cfg: dict, port: str) -> None:
 
     if not LOCAL_DASHBOARD.exists():
         raise pc.PiError(f"{LOCAL_DASHBOARD} not found")
+    if not LOCAL_TEMPLATE.exists():
+        raise pc.PiError(f"{LOCAL_TEMPLATE} not found")
 
     # Parse before uploading: a truncated or mistyped file must never replace a
     # working dashboard on a headless Pi.
@@ -141,10 +107,11 @@ def deploy(client, cfg: dict, port: str) -> None:
     pc.run(client, "cp -f /usr/bin/pi-dashboard /usr/bin/pi-dashboard.prev 2>/dev/null || true",
            label="keep previous dashboard for rollback", check=False, mutating=False)
     pc.upload_file(client, LOCAL_DASHBOARD, "/usr/bin/pi-dashboard", mode=0o755)
+    pc.upload_file(client, LOCAL_TEMPLATE, REMOTE_TEMPLATE, mode=0o644)
     pc.upload_text(client, conf, "/etc/conf.d/pi-dashboard", label="conf.d/pi-dashboard")
     pc.upload_text(
-        client, INIT_SCRIPT, "/etc/init.d/pi-dashboard", mode=0o755,
-        label="init.d/pi-dashboard",
+        client, read_system_file("init.d/pi-dashboard"), "/etc/init.d/pi-dashboard",
+        mode=0o755, label="init.d/pi-dashboard",
     )
     # Belt and braces: verify the copy that actually landed on the Pi parses.
     rc, out, err = pc.run(
@@ -156,6 +123,8 @@ def deploy(client, cfg: dict, port: str) -> None:
     )
     if rc != 0:
         raise pc.PiError(f"/usr/bin/pi-dashboard failed its syntax check: {err or out}")
+    pc.run(client, f"test -r {shlex.quote(REMOTE_TEMPLATE)}",
+           label=f"template readable at {REMOTE_TEMPLATE}")
 
     pc.run(client, "rc-update add pi-dashboard default", label="enable at boot",
            check=False)
@@ -182,7 +151,13 @@ def deploy(client, cfg: dict, port: str) -> None:
     pc.run(client, "rm -f /usr/bin/pi-dashboard.prev",
            label="drop the rollback copy", check=False, mutating=False)
 
-    for path in ("/usr/bin/pi-dashboard", "/etc/init.d/pi-dashboard", "/etc/conf.d/pi-dashboard"):
+    for path in (
+        "/usr/bin/pi-dashboard",
+        "/usr/share/pi-dashboard",
+        "/usr/share/pi-dashboard/dashboard.html",
+        "/etc/init.d/pi-dashboard",
+        "/etc/conf.d/pi-dashboard",
+    ):
         pc.run(client, f"lbu add {shlex.quote(path)}", label=f"lbu add {path}")
     pc.run(client, "env TMPDIR=/dev/shm lbu commit -d", label="lbu commit")
 
@@ -190,7 +165,8 @@ def deploy(client, cfg: dict, port: str) -> None:
 def deploy_log_cap(client) -> None:
     """Install the 15-minute log cap so the tmpfs root cannot fill up."""
     pc.upload_text(
-        client, LOG_CAP_SCRIPT, "/etc/periodic/15min/cap-audio-logs", mode=0o755,
+        client, read_system_file("crond/cap-audio-logs"),
+        "/etc/periodic/15min/cap-audio-logs", mode=0o755,
         label="periodic/cap-audio-logs",
     )
     pc.run(client, "rc-update add crond default", label="enable crond at boot", check=False)

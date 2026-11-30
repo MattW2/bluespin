@@ -1,0 +1,20 @@
+#!/bin/sh
+# Installed by `fleet deploy dashboard`; runs from /etc/periodic/15min via crond.
+MAX_KB=2048
+KEEP_BYTES=131072
+for f in /var/log/sendspin.boss.log /var/log/sendspin.usb.log \
+         /var/log/roc-receivers.log /var/log/pipewire-system.log \
+         /var/log/wireplumber-system.log /var/log/monitor-usb-dac.log \
+         /var/log/beszel-agent.log /var/log/pi-dashboard.log \
+         /var/log/messages /var/log/apk.log; do
+    [ -f "$f" ] || continue
+    size=$(du -k "$f" 2>/dev/null | cut -f1)
+    [ -n "$size" ] && [ "$size" -gt "$MAX_KB" ] || continue
+    tail -c "$KEEP_BYTES" "$f" > "$f.cap" 2>/dev/null || continue
+    cat "$f.cap" > "$f" || continue
+    rm -f "$f.cap"
+done
+
+# An interrupted `lbu commit` leaves a ~36 MB copy of the apkovl in /tmp, which
+# is on the same 650 MB tmpfs. Two hours is well past any real commit.
+find /tmp -maxdepth 1 -type d -name 'lbu-*' -mmin +120 -exec rm -rf {} + 2>/dev/null

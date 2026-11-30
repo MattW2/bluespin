@@ -187,20 +187,24 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
   remain for the next hardware session because they need the secrets file and
   SSH access.
 
-### Phase 2 — Receiver files and template
+### Phase 2 — Receiver files and template — **landed**
 
-- Move the dashboard into `receiver/` and extract the HTML/CSS/JS.
-- Move every OpenRC/PipeWire/WirePlumber/ALSA/cron/helper-script heredoc into
-  `receiver/system/`.
-- Add a small renderer in `fleet` for the few parameterised values (host,
-  ports, card indexes); prefer static files where nothing varies.
-- Update `deploy_dashboard.py` to upload the template to
-  `/usr/share/pi-dashboard/` and to health-check that it is readable.
-- Update `lbu add` lists for any new paths.
-- **Acceptance:** a rendered file set is byte-identical (modulo line endings) to
-  what the current deployer writes; `deploy_dashboard.py --check-only` passes;
-  dashboard loads on the Pi and a ROC save still restarts listeners only when
-  values change.
+- [x] Move the dashboard to `receiver/dashboard_server.py` and extract the
+      HTML/CSS/JS to `receiver/templates/dashboard.html`.
+- [x] Move every receiver OpenRC/PipeWire/WirePlumber/ALSA/cron/helper-script
+      heredoc into `receiver/system/` (including the dashboard init script,
+      log cap and Beszel init script).
+- [x] Keep one placeholder (`@@SENDSPIN_PATH@@`) in the Sendspin init script;
+      the renderer refuses to upload any unresolved token.
+- [x] Upload every payload with `pc.upload_text` (explicit mode), never a shell
+      heredoc.
+- [x] Ship the template to `/usr/share/pi-dashboard/dashboard.html`, check it is
+      readable, and add `/usr/share/pi-dashboard` to the LBU list.
+- [x] Add tests for the payload tree, placeholder rendering and template loader.
+- **Acceptance:** every extracted file matches the string previously written by
+  the deployer (verified against `HEAD` with an AST comparison); 75 tests and
+  ruff pass. `deploy dashboard --check-only` and the live ROC/audio smoke test
+  remain for the next hardware session.
 
 ### Phase 3 — Rename `bt_source/` → `source/`
 
@@ -291,9 +295,9 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
 2. **Root wrappers:** kept as supported aliases for now; revisit after one full
    deploy cycle on the new CLI.
 3. **Deprecated HA YAML package:** resolved — archive under `docs/archive/`.
-4. **Dashboard template delivery:** separate file under
-   `/usr/share/pi-dashboard/` (recommended) versus generating a single-file
-   script at deploy time.
+4. **Dashboard template delivery:** resolved — the dashboard reads
+   `/usr/share/pi-dashboard/dashboard.html`, with a repo-relative fallback for
+   tests and local runs.
 5. **`zones.toml` scope:** receiver + source only, or also generate the HA
    documentation zone list and the source's `secrets.env.example` defaults?
 
@@ -304,3 +308,4 @@ Each phase is a separate commit (ideally a PR) and leaves the repo green.
 | 2026-11-29 | Added `assets/icon.png` + `assets/bluespin-icon.png`; README header; commit `88ffc1f`. |
 | 2026-11-29 | Wrote `AGENTS.md`, refreshed `README.md`, added this plan, removed `GEMINI.md`; commit `44d0cd3`. |
 | 2026-11-29 | Phase 1: `fleet/` package + `python -m fleet` CLI, root wrappers, modernised Beszel driver, CI/ruff updates. |
+| 2026-11-29 | Phase 2: `receiver/` dashboard + template, `receiver/system/` payload tree, file-upload deployers, receiver payload tests. |

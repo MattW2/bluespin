@@ -9,50 +9,24 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from .. import pi as pc
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+SYSTEM_DIR = ROOT_DIR / "receiver" / "system"
 
 AGENT_URL = (
     "https://github.com/henrygd/beszel/releases/latest/download/"
     "beszel-agent_linux_armv7.tar.gz"
 )
 
-INIT_SCRIPT = """#!/sbin/openrc-run
 
-name="Beszel Agent"
-description="Lightweight system monitoring agent"
-supervisor="supervise-daemon"
-
-# Load configuration if it exists
-[ -f "/etc/conf.d/$RC_SVCNAME" ] && . "/etc/conf.d/$RC_SVCNAME"
-
-command="/usr/bin/beszel-agent"
-supervise_daemon_args="--stdout /var/log/beszel-agent.log --stderr /var/log/beszel-agent.log"
-
-depend() {
-    need net
-    after sendspin
-}
-
-start_pre() {
-    # Export configuration variables so the supervised daemon inherits them
-    [ -n "$PORT" ] && export PORT
-    [ -n "$KEY" ] && export KEY
-    [ -n "$HUB_URL" ] && export HUB_URL
-    [ -n "$TOKEN" ] && export TOKEN
-    [ -n "$EXTRA_FILESYSTEMS" ] && export EXTRA_FILESYSTEMS
-    [ -n "$FILESYSTEM" ] && export FILESYSTEM
-    [ -n "$LOG_LEVEL" ] && export LOG_LEVEL
-
-    # Validate that at least one mode is configured
-    if [ -z "$KEY" ] && { [ -z "$HUB_URL" ] || [ -z "$TOKEN" ]; }; then
-        eerror "Beszel Agent is not yet configured!"
-        eerror "Please set KEY (for pull mode) or HUB_URL and TOKEN (for push mode) in /etc/conf.d/$RC_SVCNAME"
-        return 1
-    fi
-    return 0
-}
-"""
+def read_system_file(relative_path: str) -> str:
+    path = SYSTEM_DIR / relative_path
+    if not path.exists():
+        raise pc.PiError(f"Missing receiver system file: {path}")
+    return path.read_text(encoding="utf-8")
 
 CONF_TEMPLATE = """# Beszel Agent Configuration (/etc/conf.d/beszel-agent)
 #
@@ -106,8 +80,8 @@ def deploy(client, raw: dict) -> None:
            mutating=False)
 
     pc.upload_text(
-        client, INIT_SCRIPT, "/etc/init.d/beszel-agent", mode=0o755,
-        label="init.d/beszel-agent",
+        client, read_system_file("init.d/beszel-agent"), "/etc/init.d/beszel-agent",
+        mode=0o755, label="init.d/beszel-agent",
     )
 
     current = existing_conf(client)

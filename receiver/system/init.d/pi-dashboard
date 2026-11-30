@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+
+name="Pi Sendspin Dashboard"
+description="Lightweight web status dashboard for Raspberry Pi and Sendspin"
+supervisor="supervise-daemon"
+
+[ -f "/etc/conf.d/$RC_SVCNAME" ] && . "/etc/conf.d/$RC_SVCNAME"
+
+command="/usr/bin/python3"
+command_args="/usr/bin/pi-dashboard"
+supervise_daemon_args="--stdout /var/log/pi-dashboard.log --stderr /var/log/pi-dashboard.log"
+
+depend() {
+    need net
+    after sendspin.boss sendspin.usb
+}
+
+start_pre() {
+    [ -n "$DASHBOARD_HOST" ] && export DASHBOARD_HOST
+    [ -n "$DASHBOARD_PORT" ] && export DASHBOARD_PORT
+    return 0
+}

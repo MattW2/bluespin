@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+
+name="PipeWire System Audio Server"
+description="Headless PipeWire audio mixer for multi-zone Sendspin + ROC"
+supervisor="supervise-daemon"
+
+command="/usr/bin/pipewire"
+supervise_daemon_args="--nicelevel -15 --stdout /var/log/pipewire-system.log --stderr /var/log/pipewire-system.log"
+
+depend() {
+    need localmount
+    after alsasound bootmisc
+}
+
+start_pre() {
+    mkdir -p /run/pipewire
+    chmod 0755 /run/pipewire
+    export XDG_RUNTIME_DIR=/run/pipewire
+    export PIPEWIRE_RUNTIME_DIR=/run/pipewire
+    amixer -c 0 sset 'Digital' 100% unmute >/dev/null 2>&1 || true
+    return 0
+}
