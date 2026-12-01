@@ -2,6 +2,8 @@ secrets.json
 .env
 source/deploy/secrets.env
 source/deploy/secrets.*.env
+# Local SSH host-key pins (TOFU). Contains internal hostnames/IPs; never commit.
+known_hosts
 __pycache__/
 *.pyc
 *.log

@@ -52,6 +52,8 @@ Secrets live outside git:
   `PI_PASSWORD`/`PI_SSH_KEY` plus `BLUESPIN_*`. For multiple source Pis, keep
   one file per Pi (`secrets.rasp-03.env`, `secrets.rasp-04.env`, …) and select
   it with `--env-file`.
+- `known_hosts` – local TOFU host-key pins. It is gitignored and recreated on
+  first connection; do not commit it because it records internal hosts.
 
 Common commands (canonical `fleet` CLI):
 

@@ -141,8 +141,10 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   `fleet doctor source-*`.
 - Both are gitignored. Never commit, print, log, or put a password on a command
   line (`ps` leaks it). `fleet/pi.py` feeds `sudo -S` over stdin for this reason.
-- Host keys are pinned TOFU in `known_hosts`; do not reintroduce
-  `AutoAddPolicy`.
+- Host keys are pinned TOFU in a local, gitignored `known_hosts`; do not
+  reintroduce `AutoAddPolicy`. Never commit the real file: it contains internal
+  hostnames/IPs even though the keys themselves are public. A fresh clone
+  recreates it on first connection.
 - Only `BLUESPIN_*` keys are shipped to the source Pi.
 
 ## 7. Hard constraints
