@@ -144,12 +144,31 @@ wireplumber.profiles = {
   }
 }
 
+wireplumber.settings = {
+  # Never fall back to a headset profile for a Bluetooth audio source.
+  bluetooth.autoswitch-to-headset-profile = false
+}
+
 monitor.bluez.properties = {
   bluez5.roles = [ a2dp_sink ]
   bluez5.enable-sbc-xq = true
   bluez5.enable-msbc = false
   bluez5.enable-hw-volume = true
 }
+
+# If BlueZ brings up only the base link (or a partial set of profiles), ask it
+# to connect the A2DP sink profile too. This is the documented workaround for
+# devices that reconnect on the HFP/base path but leave audio silent.
+monitor.bluez.rules = [
+  {
+    matches = [ { device.name = "~bluez_card.*" } ]
+    actions = {
+      update-props = {
+        bluez5.auto-connect = [ a2dp_sink ]
+      }
+    }
+  }
+]
 EOF
 
 echo "==> Installing BlueSpin ROC into ${INSTALL_DIR}..."

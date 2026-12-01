@@ -270,6 +270,10 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   test unless a ~1 s dropout is acceptable.
 - Killing a ROC sink can leave a stale `roc_sink` PipeWire node; the source's
   reconciler destroys leftovers, but check `pw-dump` if audio routes nowhere.
+- A Bluetooth source can stay `Connected: yes` with no audio: no `bluez_input`
+  node, `bt_streaming: false`, and BlueZ `a2dp-sink profile connect failed ...
+  Protocol not available`. Check that endpoints are registered, then wake/re-pair
+  the remote; the Pi-side recovery and prevention are in `source/README.md`.
 - The source's audio level meter uses `pw-record` with `stream.capture.sink=true`;
   removing that flag silently returns 0 %.
 - A dashboard deploy that forgets `/usr/share/pi-dashboard/dashboard.html`

@@ -52,6 +52,48 @@ driver. Connection settings come from `deploy/secrets.env` (copy
 Settings changed in the dashboard (zone, latency, FEC, allow-connect) are
 persisted to `settings.json` and override the environment on the next start.
 
+## Bluetooth audio stalls
+
+A device can stay **paired and connected** while the A2DP stream disappears.
+The web UI then shows `bt_connected: true`, `bt_streaming: false`,
+`audio_level_pct: 0`, and `roc_linked: false`; `pw-dump` has no `bluez_input`
+node. BlueZ usually logs one of:
+
+```text
+bluetoothd: profiles/audio/avdtp.c:avdtp_connect_cb() connect to ...: Connection refused (111)
+bluetoothd: src/service.c:btd_service_connect() a2dp-sink profile connect failed ...: Protocol not available
+wireplumber: spa.bluez5: Failed to release transport ... Method "Release" ... doesn't exist
+```
+
+The last line is a known PipeWire/BlueZ shutdown race and is a symptom, not the
+cause. The useful discriminator is whether WirePlumber still has the A2DP
+endpoints (`bluetoothd` logs `Endpoint registered: .../A2DPSink/sbc`) and whether
+the remote device resolves services. If endpoints are registered and the remote
+still refuses `A2DP`, the remote device is asleep or its Bluetooth audio stack is
+stuck.
+
+Recovery:
+
+1. Wake/unlock the source device and make sure it is still using this Pi as its
+   audio output.
+2. Toggle its Bluetooth off/on, or reboot it.
+3. On the Pi, try `bluetoothctl disconnect <MAC>` then
+   `bluetoothctl connect <MAC>`.
+4. If local state looks wedged, restart WirePlumber (`systemctl --user restart
+   wireplumber`) or Bluetooth (`sudo systemctl restart bluetooth`), then
+   reconnect.
+5. If it still fails, remove the pairing on both sides and re-pair. On the Pi:
+   `bluetoothctl remove <MAC>`, then open the pairing window in the web UI.
+
+Prevention:
+
+- `install.sh` enables WirePlumber `bluez5.auto-connect = [ a2dp_sink ]`, so a
+  reconnect that only brings up the base link is retried for A2DP.
+- Disable sleep/auto power-off on the source display when possible; a display
+  that suspends its Bluetooth stack looks exactly like this.
+- Use the Home Assistant fault/status entities to alert when the Pi is
+  connected but not streaming.
+
 ## FEC
 
 `disable` and `rs8m` are supported end to end. `ldpc` is intentionally **not**
