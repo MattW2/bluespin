@@ -53,8 +53,16 @@ driver. Connection settings come from `deploy/secrets.env` (copy
 Settings changed in the dashboard (zone, latency, FEC, allow-connect) are
 persisted to `settings.json` and override the environment on the next start.
 
-## Bluetooth controller
+## Dashboard
 
+`/api/status` and the web UI report the uplink used for ROC: interface and
+whether it is Wi-Fi or Ethernet, and for Wi-Fi the SSID, band (2.4/5 GHz),
+channel, signal in dBm and percent, plus the negotiated link rate; for Ethernet
+the link speed. Values come from `nmcli` (cached scan, no forced rescan),
+`/proc/net/wireless` for dBm, and `/sys/class/net/<iface>/speed`. Anything
+unavailable renders as `—` instead of failing the page.
+
+## Bluetooth controller
 Bluetooth must run on the USB dongle so it does not share the Pi's Wi-Fi radio.
 `install.sh` disables the onboard UART controller (`dtoverlay=disable-bt`) when
 it sees a USB adapter and prints a reboot notice; until that reboot the UART

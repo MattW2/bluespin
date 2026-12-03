@@ -124,6 +124,18 @@
   </div>
 
   <div class="card">
+    <h2>Network</h2>
+    <div class="grid">
+      <div class="kv"><div class="k">Link</div><div class="v" id="net_link">-</div></div>
+      <div class="kv"><div class="k">Network (SSID)</div><div class="v" id="net_ssid">-</div></div>
+      <div class="kv"><div class="k">Band / Channel</div><div class="v" id="net_band">-</div></div>
+      <div class="kv"><div class="k">Signal</div><div class="v" id="net_signal">-</div></div>
+      <div class="kv"><div class="k">Link Rate</div><div class="v" id="net_rate">-</div></div>
+      <div class="kv"><div class="k">IP Address</div><div class="v" id="net_ip">-</div></div>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>bluespin.service log</h2>
     <pre class="log" id="log">Not loaded.</pre>
   </div>
@@ -260,6 +272,21 @@ async function refresh() {
   document.getElementById('roc_link').innerHTML = s.roc_linked
     ? '<span class="badge ok">LINKED</span>'
     : (s.roc_sink_ready ? '<span class="badge idle">SINK READY</span>' : '<span class="badge bad">NOT READY</span>');
+
+  const wifi = s.net_is_wifi;
+  document.getElementById('net_link').textContent =
+    `${wifi ? 'Wi-Fi' : 'Ethernet'} (${s.net_interface})`;
+  document.getElementById('net_ssid').textContent = wifi ? (s.net_ssid || '—') : '—';
+  const band = wifi
+    ? [s.net_band, s.net_channel ? `ch ${s.net_channel}` : ''].filter(Boolean).join(' / ')
+    : '';
+  document.getElementById('net_band').textContent = band || '—';
+  document.getElementById('net_signal').textContent = wifi && s.net_signal_dbm != null
+    ? `${s.net_signal_dbm} dBm${s.net_signal_pct != null ? ` (${s.net_signal_pct}%)` : ''}`
+    : '—';
+  const rate = wifi ? s.net_link_mbps : s.net_speed_mbps;
+  document.getElementById('net_rate').textContent = rate ? `${rate} Mbit/s` : '—';
+  document.getElementById('net_ip').textContent = s.ip_address;
 
   const banner = document.getElementById('banner');
   if (s.roc_last_error) {

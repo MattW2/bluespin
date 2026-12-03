@@ -17,6 +17,7 @@ from .config import (
     detect_local_ip,
 )
 from .level_monitor import LevelMonitorService
+from .network import collect_link_info
 from .roc_transport import RocTransportManager
 from .web_ui import WebUI
 
@@ -49,6 +50,7 @@ class BlueSpinApp:
     async def start(self) -> None:
         self._running = True
         await self.roc.start()
+        self._update_link_info()
         await self.bt.start()
         await self.level_monitor.start()
         await self.web.start()
@@ -74,6 +76,17 @@ class BlueSpinApp:
         await self.roc.stop()
         logger.info("BlueSpin ROC stopped")
 
+    def _update_link_info(self) -> None:
+        """Refresh SSID/band/signal (Wi-Fi) or link speed (Ethernet) for the UI."""
+        info = collect_link_info(self.status.net_interface, self.status.net_is_wifi)
+        self.status.net_ssid = info.ssid
+        self.status.net_band = info.band
+        self.status.net_channel = info.channel
+        self.status.net_signal_dbm = info.signal_dbm
+        self.status.net_signal_pct = info.signal_pct
+        self.status.net_link_mbps = info.link_mbps
+        self.status.net_speed_mbps = info.speed_mbps
+
     async def _refresh_ip_loop(self) -> None:
         last_iface = self.status.net_interface
         ticks = 0
@@ -81,6 +94,7 @@ class BlueSpinApp:
             try:
                 self.status.ip_address = detect_local_ip(self.config.receiver_host)
                 self.roc.refresh_network_state()
+                self._update_link_info()
                 if self.status.net_interface != last_iface and (
                     self.config.latency_preset == "auto" or self.config.fec_mode == "auto"
                 ):

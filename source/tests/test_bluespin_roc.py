@@ -292,6 +292,7 @@ def test_app_web_api_and_zone_switch(tmp_path: Path, monkeypatch) -> None:
                 assert "robust" in data["latency_options"]
                 assert "auto" in data["fec_options"]
                 assert data["bt_adapter"].startswith("hci")
+                assert "net_ssid" in data and "net_band" in data
 
             async with session.post(f"{base}/api/bt/pair/start", json={"duration_s": 30}) as r:
                 assert r.status == 200

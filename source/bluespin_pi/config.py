@@ -530,6 +530,14 @@ class AppStatus:
     ip_address: str = "No Net"
     net_interface: str = "unknown"
     net_is_wifi: bool = True
+    # Uplink details for the dashboard (Wi-Fi SSID/band/signal, Ethernet speed)
+    net_ssid: str = ""
+    net_band: str = ""
+    net_channel: int | None = None
+    net_signal_dbm: int | None = None
+    net_signal_pct: int | None = None
+    net_link_mbps: int | None = None
+    net_speed_mbps: int | None = None
 
     # Identity for Home Assistant (device registry) and discovery
     device_id: str = ""

@@ -80,7 +80,7 @@ live in **`zones.toml`**. Edit that file, run the tests, and deploy:
 | `fleet/doctor.py` | Read-only diagnostics and guarded maintenance (`status`, `source-status`, `logs`, `lbu`, `audio`, `roc`, `ports`, `clean`, `restart`, `commit`, …) | Adding diagnostics; prefer extending this over new one-off scripts |
 | `fleet/pi.py` | Shared SSH/SFTP, secrets, host-key pinning, timeouts, dry-run | All host tooling changes |
 | `doctor.py`, `deploy_*.py` | Thin compatibility wrappers around `fleet` | Keep working until the CLI is routine |
-| `source/bluespin_pi/` | Source runtime (`app`, `config`, `bluetooth_manager`, `roc_transport`, `level_monitor`, `web_ui`, `templates/`) | Source behaviour |
+| `source/bluespin_pi/` | Source runtime (`app`, `config`, `network`, `bluetooth_manager`, `roc_transport`, `level_monitor`, `web_ui`, `templates/`) | Source behaviour |
 | `source/scripts/install.sh` | BlueZ/PipeWire/systemd/Avahi setup on the source Pi | Source OS-level setup |
 | `source/systemd/bluespin.service` | Source systemd unit (`/opt/bluespin/venv/bin/python -m bluespin_pi`) | Source service definition |
 | `source/deploy/` | `secrets.env.example`, thin `deploy.sh` / `deploy.ps1` wrappers | Source credentials/deploy wrappers |
