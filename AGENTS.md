@@ -192,6 +192,13 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   source`; do not hand-maintain a second zone list in the env file.
 - Settings changed in the web UI are persisted atomically to
   `/var/lib/bluespin/settings.json` and override env on next start.
+- Bluetooth must run on the USB dongle (`dtoverlay=disable-bt` turns the onboard
+  UART controller off). Do not hardcode `hci0`: the app resolves a USB-bus
+  controller at startup, honours `BLUESPIN_ADAPTER`, and reports `bt_adapter`.
+- ROC latency is the jitter budget. `auto` is 100 ms on healthy Wi-Fi but 200 ms
+  when `/proc/net/wireless` reports −67 dBm or weaker; `robust` pins 200 ms.
+  A marginal 5 GHz link (measured −71 dBm, 152 ms RTT spikes) needs the larger
+  buffer; do not lower it to "improve latency" on a weak link.
 
 ### Network and security
 

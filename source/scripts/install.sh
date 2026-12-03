@@ -39,13 +39,22 @@ elif [ -x /usr/sbin/iw ]; then
 fi
 
 echo "==> Disabling onboard UART Bluetooth if USB Bluetooth adapter is present..."
+NEED_REBOOT=0
 if lsusb | grep -qiE "bluetooth|2357:0604|0a12:0001|0bda:"; then
   for cfg in /boot/firmware/config.txt /boot/config.txt; do
     if [ -f "${cfg}" ] && ! grep -q "^dtoverlay=disable-bt" "${cfg}"; then
       echo "dtoverlay=disable-bt" >> "${cfg}"
+      NEED_REBOOT=1
     fi
   done
   systemctl disable --now hciuart.service >/dev/null 2>&1 || true
+  # The app drives whichever controller is USB (or BLUESPIN_ADAPTER); warn if the
+  # overlay is only now enabled, because until the next boot the UART controller
+  # may still take the hci0 slot.
+  if [ "${NEED_REBOOT}" = "1" ]; then
+    echo "    NOTE: disable-bt was just added; reboot the Pi so only the USB" \
+         "adapter enumerates before relying on the Bluetooth link."
+  fi
 fi
 
 echo "==> Unblocking Bluetooth RFKILL if set..."

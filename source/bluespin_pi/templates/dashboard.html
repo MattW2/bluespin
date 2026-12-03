@@ -95,10 +95,11 @@
       <div>
         <label for="f_preset">Latency Preset</label>
         <select id="f_preset">
-          <option value="auto">Auto (20 ms Eth / 100 ms Wi-Fi)</option>
+          <option value="auto">Auto (20 ms Eth / 100 ms Wi-Fi, 200 on weak Wi-Fi)</option>
           <option value="low">Low (20 ms)</option>
           <option value="balanced">Balanced (40 ms)</option>
           <option value="wifi">Wi-Fi (80 ms)</option>
+          <option value="robust">Robust (200 ms, weak Wi-Fi)</option>
         </select>
       </div>
       <div>
@@ -237,7 +238,8 @@ async function refresh() {
     return;
   }
   document.getElementById('title').textContent = s.friendly_name;
-  document.getElementById('ip').textContent = `IP: ${s.ip_address} (${s.net_interface}, ${s.net_is_wifi ? 'Wi-Fi' : 'Ethernet'})`;
+  document.getElementById('ip').textContent = `IP: ${s.ip_address} (${s.net_interface}, ${s.net_is_wifi ? 'Wi-Fi' : 'Ethernet'})` +
+    (s.bt_adapter ? ` · BT ${s.bt_adapter}` : '');
   document.getElementById('bt_dev').textContent = s.bt_connected ? `${s.bt_device_name} (${s.bt_device_mac})` : 'Waiting...';
   document.getElementById('bt_stream').innerHTML = s.bt_streaming
     ? '<span class="badge ok">PLAYING</span>' : '<span class="badge idle">IDLE</span>';

@@ -42,8 +42,9 @@ driver. Connection settings come from `deploy/secrets.env` (copy
 | `BLUESPIN_RECEIVER_WEB_PORT` | `80` | Receiver dashboard API port |
 | `BLUESPIN_TARGET_ZONE` | `kitchen` | Zone id from `zones.toml` (`kitchen` or `deck`) |
 | `BLUESPIN_ZONE_PRESETS` | generated | JSON map of zone ids to ROC ports, written by `fleet deploy source` |
-| `BLUESPIN_LATENCY_PRESET` | `auto` | `auto` (100 ms Wi-Fi / 20 ms wired), `low` (20), `balanced` (40), `wifi` (80) |
+| `BLUESPIN_LATENCY_PRESET` | `auto` | `auto` (100 ms Wi-Fi, 200 ms on weak Wi-Fi, 20 ms wired), `low` (20), `balanced` (40), `wifi` (80), `robust` (200) |
 | `BLUESPIN_FEC_MODE` | `auto` | `auto` (`rs8m` Wi-Fi / `disable` wired), `disable`, `rs8m` |
+| `BLUESPIN_ADAPTER` | auto | Pin the BlueZ controller (`hci1` or `/org/bluez/hci1`). Default: the USB adapter, else the first controller |
 | `BLUESPIN_PAIRING_WINDOW_S` | `120` | Pairing window length, 5-3600 |
 | `BLUESPIN_ALLOW_CONNECT` | `true` | Reject new Bluetooth connections when false |
 | `BLUESPIN_SAMPLE_RATE`, `BLUESPIN_CHANNELS` | `48000`, `2` | Sink format; channel layouts 1-8 are supported |
@@ -51,6 +52,34 @@ driver. Connection settings come from `deploy/secrets.env` (copy
 
 Settings changed in the dashboard (zone, latency, FEC, allow-connect) are
 persisted to `settings.json` and override the environment on the next start.
+
+## Bluetooth controller
+
+Bluetooth must run on the USB dongle so it does not share the Pi's Wi-Fi radio.
+`install.sh` disables the onboard UART controller (`dtoverlay=disable-bt`) when
+it sees a USB adapter and prints a reboot notice; until that reboot the UART
+controller can still occupy `hci0`.
+
+The app therefore does not assume `hci0`: at startup it inspects
+`/sys/class/bluetooth/hci*`, prefers a controller on the USB bus, and reports
+the choice as `bt_adapter` in `/api/status` and in the dashboard subtitle
+(e.g. `BT hci0 (usb)`). Pin it with `BLUESPIN_ADAPTER=hci1` if a host ever
+enumerates differently. `fleet doctor source-status` lists every controller and
+its bus.
+
+## Wi-Fi jitter and the ROC buffer
+
+ROC tolerates jitter only up to the configured latency. Measured on this
+network: the 3B+ sat on 5 GHz channel 44 at −71 dBm, and a 90 s ROC-sized ping
+showed **0.17 % loss and 152 ms RTT spikes** (average 5 ms). A 100 ms buffer
+starves on that and produces dropouts and artifacts.
+
+- `auto` now chooses **200 ms** when `/proc/net/wireless` reports −67 dBm or
+  weaker, and 100 ms otherwise.
+- `robust` pins 200 ms explicitly; `wifi` (80 ms) is only for a strong link.
+- Long term, prefer Ethernet or a stronger 5 GHz link. The 2.4 GHz AP is
+  stronger here, but 2.4 GHz shares the band with Bluetooth and can trade an
+  uplink stall for Bluetooth artifacts.
 
 ## Bluetooth audio stalls
 

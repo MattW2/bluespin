@@ -3,8 +3,10 @@
 import asyncio
 import contextlib
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from .config import AppStatus, BlueSpinConfig
@@ -13,7 +15,62 @@ logger = logging.getLogger(__name__)
 
 AGENT_PATH = "/org/bluespin/agent"
 BLUEZ_SERVICE = "org.bluez"
-ADAPTER_PATH = "/org/bluez/hci0"
+DEFAULT_ADAPTER_PATH = "/org/bluez/hci0"
+SYSFS_BLUETOOTH = Path("/sys/class/bluetooth")
+
+
+def select_adapter(controllers: dict[str, str], preferred: str = "") -> str | None:
+    """Choose a BlueZ controller name from {name: bus}.
+
+    ``preferred`` accepts "hci1" or "/org/bluez/hci1". Otherwise a USB
+    controller wins over the onboard UART one, so the dongle is used even when
+    the kernel enumerates the built-in controller first.
+    """
+    if preferred:
+        name = preferred.strip().rsplit("/", 1)[-1]
+        if name in controllers:
+            return name
+        logger.warning("BLUESPIN_ADAPTER=%r is not a present controller (%s); "
+                       "falling back to auto-selection",
+                       preferred, ", ".join(sorted(controllers)) or "none")
+    usb = sorted(name for name, bus in controllers.items() if bus == "usb")
+    if usb:
+        return usb[0]
+    return sorted(controllers)[0] if controllers else None
+
+
+def detect_controllers() -> dict[str, str]:
+    """Map hciN -> "usb" | "uart" | "unknown" from sysfs (empty off-Linux)."""
+    found: dict[str, str] = {}
+    try:
+        entries = sorted(SYSFS_BLUETOOTH.iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        name = entry.name
+        if not name.startswith("hci") or not name[3:].isdigit():
+            continue
+        try:
+            target = os.path.realpath(entry / "device")
+        except OSError:
+            target = ""
+        if "/usb" in target:
+            found[name] = "usb"
+        elif "serial" in target or "platform" in target:
+            found[name] = "uart"
+        else:
+            found[name] = "unknown"
+    return found
+
+
+def resolve_adapter(preferred: str = "") -> tuple[str, str]:
+    """Return (D-Bus path, bus) for the controller BlueSpin should drive."""
+    controllers = detect_controllers()
+    name = select_adapter(controllers, preferred)
+    if name is None:
+        return DEFAULT_ADAPTER_PATH, "unknown"
+    return f"/org/bluez/{name}", controllers.get(name, "unknown")
+
 
 try:
     from dbus_fast import BusType, DBusError, Variant
@@ -98,6 +155,10 @@ class BluetoothManager:
         self._current_device_path: str | None = None
         self._last_device_path: str | None = None
         self._running = False
+        # Resolve once at startup: prefer the USB dongle, allow an explicit pin.
+        self._adapter_path, self._adapter_bus = resolve_adapter(config.adapter)
+        self._adapter_name = self._adapter_path.rsplit("/", 1)[-1]
+        self.status.bt_adapter = f"{self._adapter_name} ({self._adapter_bus})"
 
     def is_device_paired(self, device_path: str) -> bool:
         return device_path in self._paired_paths
@@ -127,7 +188,12 @@ class BluetoothManager:
             await self._configure_adapter()
             await self.refresh_state()
             self._poll_task = asyncio.create_task(self._poll_loop(), name="bt-poll")
-            logger.info("BlueZ A2DP manager started (name=%s)", self._config.friendly_name)
+            logger.info(
+                "BlueZ A2DP manager started (name=%s, controller=%s on %s)",
+                self._config.friendly_name,
+                self._adapter_name,
+                self._adapter_bus,
+            )
         except Exception:
             logger.exception("Failed to initialize BlueZ D-Bus manager")
 
@@ -149,8 +215,8 @@ class BluetoothManager:
 
     async def _configure_adapter(self) -> None:
         assert self._bus is not None
-        intro = await self._bus.introspect(BLUEZ_SERVICE, ADAPTER_PATH)
-        proxy = self._bus.get_proxy_object(BLUEZ_SERVICE, ADAPTER_PATH, intro)
+        intro = await self._bus.introspect(BLUEZ_SERVICE, self._adapter_path)
+        proxy = self._bus.get_proxy_object(BLUEZ_SERVICE, self._adapter_path, intro)
         props = proxy.get_interface("org.freedesktop.DBus.Properties")
         await props.call_set("org.bluez.Adapter1", "Powered", Variant("b", True))
         await props.call_set(
@@ -198,8 +264,8 @@ class BluetoothManager:
         if self._bus is None:
             return
         try:
-            intro = await self._bus.introspect(BLUEZ_SERVICE, ADAPTER_PATH)
-            proxy = self._bus.get_proxy_object(BLUEZ_SERVICE, ADAPTER_PATH, intro)
+            intro = await self._bus.introspect(BLUEZ_SERVICE, self._adapter_path)
+            proxy = self._bus.get_proxy_object(BLUEZ_SERVICE, self._adapter_path, intro)
             props = proxy.get_interface("org.freedesktop.DBus.Properties")
             await props.call_set("org.bluez.Adapter1", "Pairable", Variant("b", pairable))
             await props.call_set("org.bluez.Adapter1", "Discoverable", Variant("b", discoverable))
@@ -259,8 +325,8 @@ class BluetoothManager:
             self.status.bt_paired_count = 0
             return
         try:
-            intro = await self._bus.introspect(BLUEZ_SERVICE, ADAPTER_PATH)
-            proxy = self._bus.get_proxy_object(BLUEZ_SERVICE, ADAPTER_PATH, intro)
+            intro = await self._bus.introspect(BLUEZ_SERVICE, self._adapter_path)
+            proxy = self._bus.get_proxy_object(BLUEZ_SERVICE, self._adapter_path, intro)
             adapter = proxy.get_interface("org.bluez.Adapter1")
             for path in list(self._paired_paths):
                 with contextlib.suppress(DBusError):

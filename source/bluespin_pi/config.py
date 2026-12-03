@@ -152,9 +152,47 @@ LATENCY_PRESETS: dict[str, int | None] = {
     "low": 20,
     "balanced": 40,
     "wifi": 80,
+    "robust": 200,
 }
 
+# A 2.4/5 GHz link under -67 dBm shows multi-hundred-ms stalls and packet loss
+# (measured: 152 ms RTT spikes at -70 dBm), which overruns a 100 ms ROC jitter
+# buffer. In auto mode, weak Wi-Fi therefore gets a 200 ms buffer.
+WEAK_WIFI_DBM = -67
+WEAK_WIFI_LATENCY_MS = 200
+AUTO_WIFI_LATENCY_MS = 100
+
 VALID_FEC_MODES = ("auto", "disable", "rs8m")
+
+
+def parse_wireless_level(text: str, iface: str) -> int | None:
+    """Return the dBm level for ``iface`` from /proc/net/wireless text."""
+    for line in text.splitlines()[2:]:
+        name, _, rest = line.partition(":")
+        if name.strip() != iface:
+            continue
+        fields = rest.split()
+        if len(fields) < 3:
+            return None
+        try:
+            level = int(float(fields[2]))
+        except ValueError:
+            return None
+        # -256 / -32768 are the kernel's "unknown" markers.
+        if level <= -200:
+            return None
+        return level
+    return None
+
+
+def wifi_signal_dbm(iface: str) -> int | None:
+    """Current dBm for a wireless interface, or None when unknown/offline."""
+    try:
+        text = Path("/proc/net/wireless").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return parse_wireless_level(text, iface)
+
 
 
 def detect_local_ip(target_host: str = "192.168.1.17") -> str:
@@ -272,6 +310,9 @@ class BlueSpinConfig:
     log_level: str = "INFO"
     # Stable identity for Home Assistant's device registry (machine-id by default).
     device_id: str = ""
+    # Optional BlueZ controller override ("hci1" or "/org/bluez/hci1"). Empty
+    # means "pick the USB adapter, else whatever exists".
+    adapter: str = ""
 
     # PipeWire / ROC network transport
     receiver_host: str = "192.168.1.17"
@@ -326,7 +367,20 @@ class BlueSpinConfig:
         iface, is_wifi = detect_outbound_interface(self.receiver_host)
 
         preset_ms = LATENCY_PRESETS.get(self.latency_preset)
-        latency_ms = preset_ms if preset_ms is not None else (100 if is_wifi else 20)
+        if preset_ms is not None:
+            latency_ms = preset_ms
+        elif is_wifi:
+            level = wifi_signal_dbm(iface)
+            if level is not None and level <= WEAK_WIFI_DBM:
+                latency_ms = WEAK_WIFI_LATENCY_MS
+                logger.debug(
+                    "Weak Wi-Fi on %s (%d dBm); using a %d ms ROC buffer",
+                    iface, level, latency_ms,
+                )
+            else:
+                latency_ms = AUTO_WIFI_LATENCY_MS
+        else:
+            latency_ms = 20
 
         if self.fec_mode in ("disable", "rs8m"):
             fec_code = self.fec_mode
@@ -460,6 +514,7 @@ class BlueSpinConfig:
                 os.environ.get("BLUESPIN_DEVICE_ID", "").strip()
                 or _read_sysfs(Path("/etc/machine-id"))
             ),
+            adapter=os.environ.get("BLUESPIN_ADAPTER", "").strip(),
         )
         if cfg.target_zone in ZONE_PRESETS:
             cfg.apply_zone_preset(cfg.target_zone)
@@ -498,6 +553,7 @@ class AppStatus:
     bt_volume_pct: int = 75
     bt_paired_count: int = 0
     bt_paired_devices: list[str] = field(default_factory=list)
+    bt_adapter: str = ""
     audio_level_pct: float = 0.0
 
     # ROC network transport state

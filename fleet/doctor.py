@@ -294,6 +294,10 @@ def cmd_source_status(client, args) -> None:
     pc.run(client, "pw-link -l 2>/dev/null", label="pipewire links", check=False,
            mutating=False)
     pc.run(client, "bluetoothctl show 2>&1", label="adapter", check=False, mutating=False)
+    pc.run(client, "for d in /sys/class/bluetooth/hci*; do [ -e \"$d/device\" ] || continue; "
+                   "printf '%s -> ' \"$(basename \"$d\")\"; readlink -f \"$d/device\"; done",
+           label="controllers (usb = dongle, serial/platform = onboard)",
+           check=False, mutating=False)
     pc.run(client, "bluetoothctl devices Paired 2>&1", label="paired devices",
            check=False, mutating=False)
     pc.run(client, pc.sudo("journalctl -u bluespin -n 40 --no-pager -p warning"),

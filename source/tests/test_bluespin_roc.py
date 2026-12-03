@@ -16,7 +16,13 @@ import pytest
 from bluespin_pi import roc_transport
 from bluespin_pi.app import BlueSpinApp
 from bluespin_pi.bluetooth_manager import BluetoothManager, parse_avrcp_volume
-from bluespin_pi.config import AppStatus, BlueSpinConfig, interface_for_target
+from bluespin_pi.config import (
+    LATENCY_PRESETS,
+    AppStatus,
+    BlueSpinConfig,
+    interface_for_target,
+    parse_wireless_level,
+)
 from bluespin_pi.level_monitor import compute_rms_percent
 from bluespin_pi.roc_transport import (
     CHANNEL_POSITIONS,
@@ -113,6 +119,7 @@ def test_interface_for_target_prefers_most_specific_route() -> None:
 
 def test_auto_roc_params_ethernet_vs_wifi(monkeypatch) -> None:
     cfg = BlueSpinConfig(latency_preset="auto", fec_mode="auto")
+    monkeypatch.setattr("bluespin_pi.config.wifi_signal_dbm", lambda _iface: None)
 
     monkeypatch.setattr(
         "bluespin_pi.config.detect_outbound_interface",
@@ -127,6 +134,56 @@ def test_auto_roc_params_ethernet_vs_wifi(monkeypatch) -> None:
     )
     lat, fec, iface, is_wifi = cfg.resolve_roc_params()
     assert (lat, fec, iface, is_wifi) == (100, "rs8m", "wlan0", True)
+
+
+def test_auto_latency_adds_buffer_on_weak_wifi(monkeypatch) -> None:
+    """Measured: -70 dBm produced 152 ms RTT spikes, over a 100 ms buffer."""
+    cfg = BlueSpinConfig(latency_preset="auto", fec_mode="auto")
+    monkeypatch.setattr(
+        "bluespin_pi.config.detect_outbound_interface",
+        lambda _host: ("wlan0", True),
+    )
+
+    monkeypatch.setattr("bluespin_pi.config.wifi_signal_dbm", lambda _iface: -71)
+    assert cfg.resolve_roc_params()[0] == 200
+
+    monkeypatch.setattr("bluespin_pi.config.wifi_signal_dbm", lambda _iface: -50)
+    assert cfg.resolve_roc_params()[0] == 100
+
+    monkeypatch.setattr("bluespin_pi.config.wifi_signal_dbm", lambda _iface: None)
+    assert cfg.resolve_roc_params()[0] == 100
+
+
+def test_robust_preset_is_available_and_explicit() -> None:
+    cfg = BlueSpinConfig(latency_preset="robust", fec_mode="auto")
+    assert cfg.resolve_roc_params()[0] == 200
+    assert "robust" in LATENCY_PRESETS
+
+
+def test_parse_wireless_level() -> None:
+    sample = (
+        "Inter-| sta-|   Quality        |   Discarded packets\n"
+        " face | tus | link level noise |  nwid  crypt   frag  retry\n"
+        " wlan0: 0000   39.  -71.  -256        0      0      0      2\n"
+        " wlan1: 0000   10.  -256. -256        0      0      0      0\n"
+    )
+    assert parse_wireless_level(sample, "wlan0") == -71
+    assert parse_wireless_level(sample, "wlan1") is None   # unknown marker
+    assert parse_wireless_level(sample, "eth0") is None
+    assert parse_wireless_level("", "wlan0") is None
+
+
+def test_select_adapter_prefers_usb_and_honours_override() -> None:
+    from bluespin_pi.bluetooth_manager import select_adapter
+
+    controllers = {"hci0": "uart", "hci1": "usb"}
+    assert select_adapter(controllers) == "hci1"
+    assert select_adapter(controllers, "hci0") == "hci0"
+    assert select_adapter(controllers, "/org/bluez/hci1") == "hci1"
+    assert select_adapter({"hci0": "uart"}) == "hci0"
+    assert select_adapter({}) is None
+    # A bogus override must not break startup.
+    assert select_adapter(controllers, "hci9") == "hci1"
 
 
 def test_avrcp_volume_variants() -> None:
@@ -232,7 +289,9 @@ def test_app_web_api_and_zone_switch(tmp_path: Path, monkeypatch) -> None:
                 assert data["api_version"] == 1
                 assert sorted(data["zone_options"]) == ["deck", "kitchen"]
                 assert "auto" in data["latency_options"]
+                assert "robust" in data["latency_options"]
                 assert "auto" in data["fec_options"]
+                assert data["bt_adapter"].startswith("hci")
 
             async with session.post(f"{base}/api/bt/pair/start", json={"duration_s": 30}) as r:
                 assert r.status == 200
