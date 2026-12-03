@@ -93,6 +93,18 @@ Prevention:
   that suspends its Bluetooth stack looks exactly like this.
 - Use the Home Assistant fault/status entities to alert when the Pi is
   connected but not streaming.
+- **Spinning-sink watchdog.** `libpipewire-module-roc-sink` can keep its process
+  alive while failing every cycle (observed: 2 days at 55 % of one core, 8.2 M
+  xruns, no audio). A healthy sink uses ~13 % while streaming. The app samples
+  the sink's `/proc/<pid>/stat` CPU time every 5 s and respawns it after three
+  consecutive samples above 35 %, so this recovers in ~15 s without a reboot.
+- **Receiver sync heartbeat.** Every ~60 s the source re-posts its ROC settings
+  to the receiver. Identical settings are a no-op there, but a receiver reboot
+  tears down the ROC session; when the receiver answers again the sink is
+  respawned and audio returns on its own.
+- **Manual escape hatch.** The source UI has a *Restart Sink* button, and
+  `POST /api/roc/restart` does the same. Use it if audio is silent while the UI
+  says streaming and you do not want to wait for the watchdog.
 
 ## FEC
 

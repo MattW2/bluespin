@@ -252,6 +252,10 @@ def test_app_web_api_and_zone_switch(tmp_path: Path, monkeypatch) -> None:
                 assert body["status"]["roc_source_port"] == 10011
                 assert body["status"]["roc_effective_latency_ms"] == 20
                 assert body["status"]["roc_fec_code"] == "disable"
+
+            async with session.post(f"{base}/api/roc/restart", json={}) as r:
+                assert r.status == 200
+                assert (await r.json())["ok"] is True
         await app.stop()
 
     asyncio.run(_exercise())
@@ -465,6 +469,128 @@ def test_watch_loop_restarts_dead_roc_sink(monkeypatch) -> None:
 
     asyncio.run(_exercise())
     assert restarted, "watch loop must restart an exited roc-sink client"
+
+
+def _live_proc() -> object:
+    class LiveProc:
+        returncode = None
+        pid = 4242
+
+    return LiveProc()
+
+
+def test_wedged_sink_is_restarted(monkeypatch) -> None:
+    """A live but spinning sink never exits, so CPU load is the only signal."""
+    cfg = BlueSpinConfig(data_dir=Path("."))
+    status = AppStatus()
+    status.bt_streaming = True
+    roc = RocTransportManager(cfg, status)
+    monkeypatch.setattr(roc, "_pw_available", lambda: True)
+    roc._proc = _live_proc()  # type: ignore[assignment]
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(roc_transport.time, "monotonic", lambda: clock["t"])
+
+    cpu = {"seconds": 100.0}
+
+    def fake_cpu() -> float:
+        cpu["seconds"] += 2.5  # 2.5 s CPU per 5 s wall = 50 % of one core
+        return cpu["seconds"]
+
+    monkeypatch.setattr(roc, "_sink_cpu_seconds", fake_cpu)
+
+    restarted: list[int] = []
+
+    async def fake_restart(conf_path) -> None:
+        restarted.append(1)
+        roc._proc = _live_proc()  # type: ignore[assignment]
+
+    monkeypatch.setattr(roc, "_restart_roc_proc", fake_restart)
+
+    async def _exercise() -> None:
+        for _ in range(6):
+            clock["t"] += 5.0
+            await roc._ensure_roc_proc_running()
+
+    asyncio.run(_exercise())
+
+    assert restarted == [1], "the spinning sink must be restarted exactly once"
+    assert "wedged" in roc.status.roc_last_error
+
+
+def test_healthy_sink_is_not_restarted(monkeypatch) -> None:
+    cfg = BlueSpinConfig(data_dir=Path("."))
+    status = AppStatus()
+    status.bt_streaming = True
+    roc = RocTransportManager(cfg, status)
+    monkeypatch.setattr(roc, "_pw_available", lambda: True)
+    roc._proc = _live_proc()  # type: ignore[assignment]
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(roc_transport.time, "monotonic", lambda: clock["t"])
+
+    cpu = {"seconds": 100.0}
+
+    def fake_cpu() -> float:
+        cpu["seconds"] += 0.65  # ~13 % of a core, the measured healthy load
+        return cpu["seconds"]
+
+    monkeypatch.setattr(roc, "_sink_cpu_seconds", fake_cpu)
+
+    restarted: list[int] = []
+
+    async def fake_restart(conf_path) -> None:
+        restarted.append(1)
+
+    monkeypatch.setattr(roc, "_restart_roc_proc", fake_restart)
+
+    async def _exercise() -> None:
+        for _ in range(10):
+            clock["t"] += 5.0
+            await roc._ensure_roc_proc_running()
+
+    asyncio.run(_exercise())
+    assert restarted == []
+    assert roc._sink_cpu_strikes == 0
+
+
+def test_idle_sink_is_not_judged_by_cpu(monkeypatch) -> None:
+    """With no stream, a quiet sink may legitimately burn little or no CPU."""
+    cfg = BlueSpinConfig(data_dir=Path("."))
+    status = AppStatus()
+    status.bt_streaming = False
+    roc = RocTransportManager(cfg, status)
+    monkeypatch.setattr(roc, "_pw_available", lambda: True)
+    roc._proc = _live_proc()  # type: ignore[assignment]
+    monkeypatch.setattr(roc, "_sink_cpu_seconds", lambda: 999.0)
+    assert roc._sink_is_wedged() is False
+
+
+def test_periodic_sync_rebuilds_the_session_after_receiver_returns(monkeypatch) -> None:
+    cfg = BlueSpinConfig(data_dir=Path("."))
+    status = AppStatus()
+    roc = RocTransportManager(cfg, status)
+
+    async def fake_sync(*, latency_ms: int, fec_code: str) -> bool:
+        status.roc_receiver_synced = True
+        return True
+
+    restarted: list[int] = []
+
+    async def fake_force() -> None:
+        restarted.append(1)
+
+    monkeypatch.setattr(roc, "_sync_receiver", fake_sync)
+    monkeypatch.setattr(roc, "force_restart", fake_force)
+
+    status.roc_receiver_synced = False
+    asyncio.run(roc.periodic_sync())
+    assert restarted == [1], "a receiver that comes back must rebuild the session"
+    assert status.roc_receiver_synced is True
+
+    restarted.clear()
+    asyncio.run(roc.periodic_sync())
+    assert restarted == [], "a healthy receiver must not restart the sink"
 
 
 @pytest.mark.parametrize(

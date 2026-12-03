@@ -272,6 +272,13 @@ ALSA, OpenRC or `lbu` must be stubbed or injected, never actually invoked.
   test unless a ~1 s dropout is acceptable.
 - Killing a ROC sink can leave a stale `roc_sink` PipeWire node; the source's
   reconciler destroys leftovers, but check `pw-dump` if audio routes nowhere.
+- A ROC sink can also stay **alive but spin**: no audio, `roc_linked: true`,
+  and `pw-top` shows the `roc_sink` ERR column climbing into the millions with
+  the process burning 50 %+ of a core. The source now respawns it on sustained
+  CPU (3 × 5 s samples > 35 %, healthy is ~13 %), re-posts ROC settings every
+  ~60 s to catch a receiver reboot, and exposes `POST /api/roc/restart` /
+  the *Restart Sink* button. If audio is silent while the UI says streaming,
+  check `pw-top -b -n 2` for that node first.
 - A Bluetooth source can stay `Connected: yes` with no audio: no `bluez_input`
   node, `bt_streaming: false`, and BlueZ `a2dp-sink profile connect failed ...
   Protocol not available`. Check that endpoints are registered, then wake/re-pair

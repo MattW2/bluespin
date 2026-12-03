@@ -21,6 +21,13 @@ logger = logging.getLogger(__name__)
 
 ROC_SINK_NAME = "roc_sink"
 
+# A wedged libpipewire-module-roc-sink keeps its process alive but spins in an
+# error loop (observed: 55 % of a core, millions of xruns, no audio). A healthy
+# sink sits around 13 % of one core while streaming, so a sustained load above
+# this limit means the session is broken and the client must be respawned.
+SINK_CPU_LIMIT = 0.35
+SINK_CPU_STRIKES = 3  # consecutive 5 s samples above the limit (~15 s)
+
 # PipeWire channel position names, in canonical order for each layout. A mismatch
 # between audio.channels and audio.position makes the node fail to negotiate.
 CHANNEL_POSITIONS: dict[int, tuple[str, ...]] = {
@@ -139,6 +146,10 @@ class RocTransportManager:
         self._restart_failures = 0
         self._next_restart_at = 0.0
         self._last_receiver_sync: tuple[str, int, str, int, int, int] | None = None
+        # Health sampling for the "process alive but spinning" failure mode.
+        self._last_sink_cpu: tuple[float, float] | None = None
+        self._sink_cpu_strikes = 0
+        self._sink_wedge_ratio = 0.0
 
     def _conf_path(self) -> Path:
         xdg_conf = os.environ.get("XDG_CONFIG_HOME")
@@ -291,6 +302,7 @@ class RocTransportManager:
         await self._stop_roc_proc()
         await self._destroy_roc_nodes()
         self._stderr_lines.clear()
+        self._reset_wedge_sampling()
         try:
             self._proc = await asyncio.create_subprocess_exec(
                 "pipewire",
@@ -459,9 +471,78 @@ class RocTransportManager:
             return True
         return self._proc.returncode is not None
 
+    def _sink_cpu_seconds(self) -> float | None:
+        """Total CPU time consumed by the sink process, in seconds."""
+        pid = getattr(self._proc, "pid", None) if self._proc is not None else None
+        if pid is None:
+            return None
+        try:
+            raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+            fields = raw.rsplit(")", 1)[1].split()
+            ticks = int(fields[11]) + int(fields[12])  # utime + stime
+        except (OSError, IndexError, ValueError):
+            return None
+        clock = 100.0
+        sysconf = getattr(os, "sysconf", None)
+        if sysconf is not None:
+            with contextlib.suppress(ValueError, OSError):
+                clock = float(sysconf("SC_CLK_TCK"))
+        return ticks / clock
+
+    def _sink_is_wedged(self) -> bool:
+        """Detect a live but spinning sink while audio is supposed to flow.
+
+        The process never exits in this failure mode (millions of module errors,
+        no audio), so ``_roc_proc_died`` cannot see it. Sustained CPU above the
+        healthy range for a few samples is the reliable signal.
+        """
+        if self._proc is None or self._proc.returncode is not None:
+            self._reset_wedge_sampling()
+            return False
+        if not self.status.bt_streaming:
+            # The sink is allowed to be idle/quiet when nothing is streaming.
+            self._reset_wedge_sampling()
+            return False
+
+        sample = self._sink_cpu_seconds()
+        now = time.monotonic()
+        if sample is None:
+            return False
+        previous = self._last_sink_cpu
+        self._last_sink_cpu = (now, sample)
+        if previous is None:
+            return False
+
+        elapsed = now - previous[0]
+        if elapsed < 1.0:
+            return False
+        load = max(0.0, (sample - previous[1]) / elapsed)
+        if load > SINK_CPU_LIMIT:
+            self._sink_cpu_strikes += 1
+            self._sink_wedge_ratio = load
+        else:
+            self._sink_cpu_strikes = 0
+        if self._sink_cpu_strikes < SINK_CPU_STRIKES:
+            return False
+
+        logger.warning(
+            "roc-sink has been spinning at %.0f%% CPU for %d samples while "
+            "streaming; it will be restarted",
+            load * 100,
+            self._sink_cpu_strikes,
+        )
+        self._reset_wedge_sampling()
+        return True
+
+    def _reset_wedge_sampling(self) -> None:
+        self._last_sink_cpu = None
+        self._sink_cpu_strikes = 0
+
     async def _ensure_roc_proc_running(self) -> None:
-        """Restart the roc-sink client if it exited (crash, PipeWire restart, OOM)."""
-        if not self._roc_proc_died():
+        """Restart the sink if it exited, or if it is alive but wedged."""
+        died = self._roc_proc_died()
+        wedged = False if died else self._sink_is_wedged()
+        if not died and not wedged:
             if self._restart_failures:
                 logger.info("roc-sink client is healthy again after %d restart(s)",
                             self._restart_failures)
@@ -471,10 +552,17 @@ class RocTransportManager:
         if time.monotonic() < self._next_restart_at:
             return
         async with self._apply_lock:
-            if not self._roc_proc_died():
+            if not self._roc_proc_died() and not wedged:
                 return
-            code = self._proc.returncode if self._proc else None
-            logger.warning("roc-sink client is not running (exit=%s); restarting", code)
+            if wedged:
+                self.status.roc_last_error = (
+                    f"roc-sink wedged ({self._sink_wedge_ratio:.0%} CPU while "
+                    "streaming); restarted automatically"
+                )
+                logger.warning(self.status.roc_last_error)
+            else:
+                code = self._proc.returncode if self._proc else None
+                logger.warning("roc-sink client is not running (exit=%s); restarting", code)
             await self._restart_roc_proc(self._conf_path())
             if self._proc is not None and self._proc.returncode is None:
                 self._restart_failures = 0
@@ -490,6 +578,35 @@ class RocTransportManager:
                     f"(retrying in {int(backoff)} s): {self._stderr_tail()}"
                 )
                 logger.error(self.status.roc_last_error)
+
+    async def force_restart(self) -> None:
+        """Manual escape hatch: respawn the sink without touching the receiver."""
+        async with self._apply_lock:
+            logger.info("Restarting the ROC sink on request")
+            self._reset_wedge_sampling()
+            await self._restart_roc_proc(self._conf_path())
+
+    async def periodic_sync(self) -> None:
+        """Keep receiver state honest and rebuild the session after a reboot.
+
+        A receiver reboot tears down the ROC session; the sender can stay busy
+        but silent. Re-posting the settings is a cheap no-op when nothing
+        changed, and a successful post after a failure triggers a sink restart.
+        """
+        latency_ms, fec_code = self._sync_status_from_config()
+        was_synced = self.status.roc_receiver_synced
+        if await self._sync_receiver(latency_ms=latency_ms, fec_code=fec_code):
+            self._last_receiver_sync = (
+                self._config.receiver_host,
+                self._config.receiver_web_port,
+                self._config.target_zone,
+                self._config.roc_source_port,
+                latency_ms,
+                fec_code,
+            )
+            if not was_synced:
+                logger.info("Receiver is reachable again; rebuilding the ROC session")
+                await self.force_restart()
 
     async def _watch_loop(self) -> None:
         delay = 5.0

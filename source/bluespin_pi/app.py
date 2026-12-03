@@ -76,6 +76,7 @@ class BlueSpinApp:
 
     async def _refresh_ip_loop(self) -> None:
         last_iface = self.status.net_interface
+        ticks = 0
         while self._running:
             try:
                 self.status.ip_address = detect_local_ip(self.config.receiver_host)
@@ -91,6 +92,13 @@ class BlueSpinApp:
                     )
                     await self.roc.apply_and_reload(sync_receiver=True)
                 last_iface = self.status.net_interface
+
+                # Every ~60 s, re-post the ROC settings. Identical settings are a
+                # no-op on the receiver, but if it rebooted (or the network
+                # dropped), this detects the recovery and rebuilds the session.
+                ticks += 1
+                if ticks % 4 == 0:
+                    await self.roc.periodic_sync()
             except Exception:
                 logger.debug("Network refresh failed", exc_info=True)
             await asyncio.sleep(15.0)

@@ -85,6 +85,7 @@ class WebUI:
         app.router.add_post("/api/bt/forget", self._handle_forget)
         app.router.add_post("/api/bt/allow_connect", self._handle_allow_connect)
         app.router.add_post("/api/roc/settings", self._handle_roc_settings)
+        app.router.add_post("/api/roc/restart", self._handle_roc_restart)
 
         self._runner = web.AppRunner(app)
         await self._runner.setup()
@@ -281,4 +282,9 @@ class WebUI:
                 {"ok": False, "error": f"Could not save settings: {exc}"}, status=500
             )
         await self._roc.apply_and_reload(sync_receiver=True)
+        return web.json_response({"ok": True, "status": asdict(self._status)})
+
+    async def _handle_roc_restart(self, _request: web.Request) -> web.Response:
+        """Manual sink restart: recovery when the UI reports connected but silent."""
+        await self._roc.force_restart()
         return web.json_response({"ok": True, "status": asdict(self._status)})
